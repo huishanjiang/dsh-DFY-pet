@@ -2035,13 +2035,12 @@ window.__ModuleLoader__.load({
           const [analysisOpen, setAnalysisOpen] = React.useState(false); // 用量节奏分析面板是否打开
           const [idleReport, setIdleReport] = React.useState(() => { try { return window.localStorage.getItem(TOKEN_REPORT_KEY) !== '0'; } catch (error) { return true; } }); // 空闲播报开关，默认开
           const idleReportRef = React.useRef(idleReport); idleReportRef.current = idleReport; // 定时器里读最新开关
-          const chatOpenRef = React.useRef(false); chatOpenRef.current = chatOpen; // 对话面板是否开着
           const tokenUsageRef = React.useRef(null); // Token 统计面板的摘要句柄，面板开着时播报直接复用它的数据
-          const busyOverlaysRef = React.useRef(false); // 任一浮层或弹窗开着
-          busyOverlaysRef.current = menu !== null || relayOpen || monitorOpen || usageOpen || tokenOpen || analysisOpen || chatOpen; // 每次渲染同步，播放前判空
+          const busyOverlaysRef = React.useRef(false); // 任一浮层或弹窗开着；赋值要等 chatOpen 声明之后，否则碰到暂时性死区会让组件崩掉
           const [unseen, setUnseen] = React.useState(() => { try { return window.localStorage.getItem(OPENCODE_UNSEEN_KEY) === '1'; } catch (error) { return false; } }); // 未查看变动标记
           const [autoHours, setAutoHours] = React.useState(() => { try { const value = Number(window.localStorage.getItem(OPENCODE_AUTO_KEY)); return value === 6 || value === 24 ? value : 0; } catch (error) { return 0; } }); // 自动检查间隔
           const [chatOpen, setChatOpen] = React.useState(false); // 对话面板是否打开
+          busyOverlaysRef.current = menu !== null || relayOpen || monitorOpen || usageOpen || tokenOpen || analysisOpen || chatOpen; // 每次渲染同步：所有浮层、弹窗与对话面板都关着才算空闲
           const [chatMessages, setChatMessages] = React.useState([]); // 对话消息，挂载后补一条问候
           const [chatAnchor, setChatAnchor] = React.useState(null); // 对话面板的贴边坐标，null 表示未定位
           const chatSeq = React.useRef(0); // 消息 id 计数，保证 key 稳定
