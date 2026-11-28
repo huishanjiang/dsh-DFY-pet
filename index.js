@@ -156,8 +156,10 @@ export function apply(ctx) { // 注册监控路由
         const force = url.searchParams.get('force') === '1'; // 是否强制重算，跳过缓存
         const vendor = (url.searchParams.get('vendor') ?? '').slice(0, 128); // 可选：只统计某个供应商
         const model = (url.searchParams.get('model') ?? '').slice(0, 128); // 可选：只统计某个模型
+        const period = (url.searchParams.get('period') ?? '').slice(0, 16); // 可选：只算某个周期，气泡只取本日时用
         const result = await collectTokenUsage(sessionQuery, { timeZone, force, vendor, model }); // 聚合会话日志里的用量
-        return jsonResponse({ ok: true, ...result }); // 返回统计结果
+        const trimmed = period.length > 0 && result.periods[period] !== undefined ? { ...result, periods: { [period]: result.periods[period] } } : result; // 只保留指定周期，省掉没用到的序列
+        return jsonResponse({ ok: true, ...trimmed }); // 返回统计结果
       } catch (error) { // 统计失败
         return errorResponse(error, 500); // 以 500 返回原因
       } // 结束异常

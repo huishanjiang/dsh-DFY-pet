@@ -55,6 +55,11 @@ window.__ModuleLoader__.load({
     const OPENCODE_ANALYSIS_PATH = 'api/deepseek-pet/opencode/analysis'; // 用量节奏分析路由的文档相对地址
     const OPENCODE_ANALYSIS_VENDOR_KEY = 'dsh.deepseek-pet.opencode.analysis.vendor'; // 分析面板所选供应商的本地键
     const OPENCODE_ANALYSIS_MODEL_KEY = 'dsh.deepseek-pet.opencode.analysis.model'; // 分析面板所选模型的本地键
+    const TOKEN_REPORT_KEY = 'dsh.deepseek-pet.tokens.idleReport'; // 空闲播报开关的本地键（'0' 表示关）
+    const TOKEN_REPORT_LAST_KEY = 'dsh.deepseek-pet.tokens.idleReport.last'; // 上次播报时间的本地键，防刷新后立刻重播
+    const TOKEN_REPORT_INTERVAL_MS = 60 * 60_000; // 两次播报的最小间隔：一小时
+    const TOKEN_REPORT_IDLE_MS = 15 * 60_000; // 多久没有操作算空闲
+    const TOKEN_REPORT_STEP_MS = 3 * 60_000; // 每次检查间隔：三分钟
     const CHAT_MODEL_KEY = 'dsh.deepseek-pet.chat.model'; // 对话面板所选模型的本地键
     const CHAT_SESSION_KEY = 'dsh.deepseek-pet.chat.sessionId'; // 对话专用会话身份的本地键，重开页面后还能接着聊
     const CHAT_REPLY_TIMEOUT_MS = 120000; // 单次回复最长等待时间，超时给出提示而不是一直转圈
@@ -160,6 +165,13 @@ window.__ModuleLoader__.load({
         anStateNoQuota: 'Unavailable', // 无读数
         anEmptyHint: 'No token usage recorded for this slice yet.', // 该筛选下没有用量
         anStale: 'Showing the last saved reading.', // 旧读数
+        tkIdleBubble: 'Idle recap', // 空闲气泡里的标签
+        tkIdleBubbleHint: 'Double-click me for the full breakdown.', // 空闲气泡里的引导语
+        tkIdleNoData: 'No model calls today yet.', // 本日还没有用量
+        tkAutoReport: 'Idle recap', // 空闲播报开关标签
+        tkAutoReportOn: 'On', // 空闲播报开启
+        tkAutoReportOff: 'Off', // 空闲播报关闭
+        tkAutoReportHint: 'At most once an hour while nobody is using DSH: the pet pops a one-line token recap. Double-click her for today, the week and the month.', // 空闲播报说明
         tkMenu: 'Token usage', // Token 用量菜单项
         tkTitle: 'Token usage', // Token 用量面板标题
         tkDesc: 'Aggregated from this machine’s DSH session logs. Cached reads count toward the total.', // 面板说明
@@ -371,6 +383,13 @@ window.__ModuleLoader__.load({
         anStateNoQuota: '暂无读数', // 无读数
         anEmptyHint: '这个筛选下还没有记录到 token 用量。', // 该筛选下没有用量
         anStale: '展示的是上次保存的读数。', // 旧读数
+        tkIdleBubble: '空闲播报', // 空闲气泡里的标签
+        tkIdleBubbleHint: '双击我看完整统计', // 空闲气泡里的引导语
+        tkIdleNoData: '今天还没有模型调用。', // 本日还没有用量
+        tkAutoReport: '空闲播报', // 空闲播报开关标签
+        tkAutoReportOn: '开启', // 空闲播报开启
+        tkAutoReportOff: '关闭', // 空闲播报关闭
+        tkAutoReportHint: 'DSH 空闲时，最多每小时让大肥鱼冒一句 Token 用量小结；双击她可以看本日、本周、本月的完整统计。', // 空闲播报说明
         tkMenu: 'Token 用量', // Token 用量菜单项
         tkTitle: 'Token 用量统计', // Token 用量面板标题
         tkDesc: '从本机 DSH 会话日志聚合而来，缓存命中也计入总量。', // 面板说明
@@ -646,6 +665,7 @@ window.__ModuleLoader__.load({
 .dspet-field-hint { font-size: 11px; color: var(--dsw-alias-label-secondary, #6b6b76); line-height: 1.45; } /* 字段说明 */
 .dspet-error { margin: 2px 0 8px; color: var(--dsw-alias-state-error-primary, #c62b2b); font-size: 12px; line-height: 1.45; } /* 错误文本 */
 .dspet-success { margin: 2px 0 8px; color: var(--dsw-alias-state-success-primary, #1d7a3a); font-size: 12px; line-height: 1.5; } /* 成功文本 */
+.dspet-bubble-line + .dspet-bubble-line { margin-top: 3px; } /* 空闲播报的第二行起稍微留白 */
 .dspet-dialog-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; } /* 对话框按钮行 */
 .dspet-btn { height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, .18)); background: var(--dsw-alias-bg-layer-1, #ffffff); color: var(--dsw-alias-label-primary, #1b1b1f); font: inherit; font-size: 13px; cursor: pointer; } /* 普通按钮 */
 .dspet-btn-primary { border: 1px solid transparent; background: var(--dspet-brand); color: var(--dspet-brand-label); font: inherit; font-size: 13px; cursor: pointer; } /* 主按钮：自己带背景与文字色，避免落到浏览器默认样式上变成白底白字 */
@@ -841,6 +861,47 @@ window.__ModuleLoader__.load({
 .dspet-root button:not(.dspet-btn-primary):not(.dspet-menu-item):not(.dspet-cascade-item):not(.dspet-tab):not(.dspet-token-tab):not(.dspet-legend-item):not(.dspet-chat-close):not(.dspet-chat-clear):not(.dspet-chat-model-btn):not(.dspet-picker-search-clear), .dspet-modal button:not(.dspet-btn-primary):not(.dspet-menu-item):not(.dspet-cascade-item):not(.dspet-tab):not(.dspet-token-tab):not(.dspet-legend-item):not(.dspet-chat-close):not(.dspet-chat-clear):not(.dspet-chat-model-btn):not(.dspet-picker-search-clear) { background-color: var(--dsw-alias-bg-layer-1, #ffffff); border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, .18)); color: var(--dsw-alias-label-primary, #1b1b1f); } /* 兜底：剩下这些按钮统一成主题底 + 主题文字，防再出现白底白字 */
 .dspet-root button:disabled, .dspet-modal button:disabled { opacity: .55; cursor: default; } /* 禁用态统一压低不透明度，不再依赖各按钮自己声明 */
 `;
+
+    function formatVolume(value) { // 把 token 数写成「128.3 万 / 1.2 亿」这种好读的量级
+      if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return '0'; // 非法或零直接给 0
+      if (value >= 1e8) return `${(value / 1e8).toFixed(2)} 亿`; // 一亿以上
+      if (value >= 1e4) return `${(value / 1e4).toFixed(1)} 万`; // 一万以上
+      return String(Math.round(value)); // 一万以下直接给整数
+    } // 结束体积格式化
+
+    function buildUsageSummary(payload, t) { // 把 Token 统计结果拼成几句短话，供空闲播报与统计面板共用
+      const periods = payload?.periods ?? {}; // 三个周期的汇总
+      const volume = (value) => (typeof value === 'number' && value >= 1e8 ? `${(value / 1e8).toFixed(2)} 亿` : formatVolume(value)); // 亿级在句子里也用亿，避免出现「10000.0 万」
+      const day = periods.day ?? null; // 本日
+      const week = periods.week ?? null; // 本周
+      const month = periods.month ?? null; // 本月
+      const parts = []; // 拼好的片段
+      if (day !== null) { // 本日一定有（路由总会返回）
+        const calls = day.totals?.calls ?? 0; // 本日调用次数
+        parts.push(calls > 0 ? `本日 ${calls} 次调用 · ${volume(day.totals.total)} tokens` : t('tkIdleNoData')); // 本日概览
+        const top = Array.isArray(day.models) ? day.models[0] ?? null : null; // 本日用量最多的模型；空数组时下标取值是 undefined，必须兜成 null
+        const second = Array.isArray(day.models) ? day.models[1] ?? null : null; // 第二名的模型，用来算集中度
+        if (top !== null && (top.total ?? 0) > 0) { // 有模型用量才说
+          const share = Math.round((top.share ?? 0) * 100); // 头号模型占比
+          const spread = second === null || top.total === 0 ? 100 : Math.round((top.total / (top.total + second.total)) * 100); // 前两名之间是否悬殊
+          parts.push(`${top.model} 占 ${share}%${spread >= 70 ? '，基本都压在它身上' : ''}`); // 模型分布
+        } // 结束模型判断
+      } // 结束本日
+      const weekTotal = week?.totals?.total ?? 0; // 本周合计
+      const monthTotal = month?.totals?.total ?? 0; // 本月合计
+      if (weekTotal > 0 || monthTotal > 0) parts.push(`本周 ${volume(weekTotal)} · 本月 ${volume(monthTotal)}`); // 汇总规模
+      if (monthTotal > 0 && typeof day?.totals?.total === 'number') { // 有本月数据才估速度
+        const now = new Date(); // 当前时刻
+        const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()); // 今天零点
+        const elapsedDays = Math.floor((today - new Date(now.getFullYear(), now.getMonth(), 1)) / 86_400_000) + Math.max(now.getHours(), 1) / 24; // 本月已过的天数（不足一天按已过小时折算）
+        const avg = monthTotal / Math.max(elapsedDays, 1 / 24); // 本月日均
+        if (avg > 0) { // 有日均才比较
+          const ratio = day.totals.total / avg; // 今天相对日均的倍数
+          parts.push(ratio >= 1.5 ? `今天已经是日均的 ${ratio.toFixed(1)} 倍` : ratio <= 0.5 ? '今天比平时省着用' : '今天节奏和平时差不多'); // 今天与平时对比
+        } // 结束日均判断
+      } // 结束速度判断
+      return parts; // 返回片段
+    } // 结束摘要拼装
 
     function clampPosition(right, bottom) {
       const viewportWidth = window.innerWidth || 1024;
@@ -1664,12 +1725,18 @@ window.__ModuleLoader__.load({
           const load = async (force = false) => { // 拉一次统计
             setBusy(true); setError(''); // 进入加载态
             try { // 捕获失败
-              const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'; // 浏览器所在时区，周期边界按它算
+              if (tokenUsageRef.current !== null) { // 统计面板开着，直接用它的数据，少发一次请求
+              const lines = tokenUsageRef.current.summarize(); // 现成摘要
+              if (lines.length > 0) showBubbleValue({ text: `${t('tkIdleBubble')}\n${lines.slice(0, 2).join('\n')}\n\n${t('tkIdleBubbleHint')}` }, 15000); // 冒泡播报
+              return; // 不再请求
+            } // 结束复用分支
+            const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'; // 浏览器所在时区，周期边界按它算
               const query = `timeZone=${encodeURIComponent(zone)}${force ? '&force=1' : ''}`; // 查询串
               const response = await fetch(hostRoute(`${TOKEN_USAGE_ROUTE}?${query}`), { headers: { accept: 'application/json' } }); // 请求统计路由
               const payload = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` })); // 解析响应
               if (!response.ok || !payload.ok) throw new Error(payload.error || `HTTP ${response.status}`); // 检查状态并带上原因
               setData(payload); // 保存结果
+              if (props.handleRef) props.handleRef.current = { summarize: () => buildUsageSummary(payload, t) }; // 交给宠物，让它能直接用同一份统计冒泡
             } catch (cause) { // 统计失败
               setError(cause instanceof Error ? cause.message : String(cause)); // 显示原因
             } finally { // 结束
@@ -1767,6 +1834,7 @@ window.__ModuleLoader__.load({
               h('p', { className: 'dspet-dialog-desc' }, t('tkDesc')), // 说明
               h('div', { className: 'dspet-monitor-actions' }, // 操作行
                 h('button', { type: 'button', className: 'dspet-btn dspet-btn-primary', onClick: () => load(true), disabled: busy }, busy ? t('tkLoading') : t('tkRefresh')), // 刷新
+                h('label', { className: 'dspet-auto', title: t('tkAutoReportHint') }, t('tkAutoReport'), h('select', { className: 'dspet-select', value: props.idleReport ? 'on' : 'off', 'aria-label': t('tkAutoReport'), onChange: (event) => props.onIdleReport(event.target.value === 'on') }, h('option', { value: 'on' }, t('tkAutoReportOn')), h('option', { value: 'off' }, t('tkAutoReportOff')))), // 空闲播报开关
               ), // 结束操作行
               error.length > 0 ? h('p', { className: 'dspet-error' }, error) : null, // 错误
               data === null && busy ? h('p', { className: 'dspet-field-hint' }, t('tkLoading')) : null, // 首次加载提示
@@ -1965,6 +2033,12 @@ window.__ModuleLoader__.load({
           const [usageOpen, setUsageOpen] = React.useState(false); // 剩余用量面板是否打开
           const [tokenOpen, setTokenOpen] = React.useState(false); // Token 用量面板是否打开
           const [analysisOpen, setAnalysisOpen] = React.useState(false); // 用量节奏分析面板是否打开
+          const [idleReport, setIdleReport] = React.useState(() => { try { return window.localStorage.getItem(TOKEN_REPORT_KEY) !== '0'; } catch (error) { return true; } }); // 空闲播报开关，默认开
+          const idleReportRef = React.useRef(idleReport); idleReportRef.current = idleReport; // 定时器里读最新开关
+          const chatOpenRef = React.useRef(false); chatOpenRef.current = chatOpen; // 对话面板是否开着
+          const tokenUsageRef = React.useRef(null); // Token 统计面板的摘要句柄，面板开着时播报直接复用它的数据
+          const busyOverlaysRef = React.useRef(false); // 任一浮层或弹窗开着
+          busyOverlaysRef.current = menu !== null || relayOpen || monitorOpen || usageOpen || tokenOpen || analysisOpen || chatOpen; // 每次渲染同步，播放前判空
           const [unseen, setUnseen] = React.useState(() => { try { return window.localStorage.getItem(OPENCODE_UNSEEN_KEY) === '1'; } catch (error) { return false; } }); // 未查看变动标记
           const [autoHours, setAutoHours] = React.useState(() => { try { const value = Number(window.localStorage.getItem(OPENCODE_AUTO_KEY)); return value === 6 || value === 24 ? value : 0; } catch (error) { return 0; } }); // 自动检查间隔
           const [chatOpen, setChatOpen] = React.useState(false); // 对话面板是否打开
@@ -2032,6 +2106,35 @@ window.__ModuleLoader__.load({
             setUnseen(true); // 显示未查看标记
             try { window.localStorage.setItem(OPENCODE_UNSEEN_KEY, '1'); } catch (error) { /* 忽略存储失败 */ } // 持久化标记
           }; // 结束结果通知
+
+          const showUsageRecap = () => { // 取一次统计并用气泡播报一句
+            const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'; // 浏览器所在时区
+            fetch(hostRoute(`${TOKEN_USAGE_ROUTE}?timeZone=${encodeURIComponent(zone)}&period=day`), { headers: { accept: 'application/json' } }) // 只取本日周期，序列不必传
+              .then((response) => response.json().catch(() => ({ ok: false }))) // 解析失败按空处理
+              .then((payload) => { // 拿到结果
+                if (!payload?.ok) return; // 失败就这次不播
+                const lines = buildUsageSummary(payload, t); // 拼成短句
+                if (lines.length === 0) return; // 没内容不播
+                showBubbleValue({ text: `${t('tkIdleBubble')}\n${lines.slice(0, 2).join('\n')}\n\n${t('tkIdleBubbleHint')}` }, 15000); // 最多三行，保持简短
+              }) // 结束成功分支
+              .catch(() => undefined); // 网络失败静默
+          }; // 结束播报
+
+          const dshActivity = () => { // 读主界面是否有人正在用 DSH，返回理由字符串（空串表示空闲）
+            if (typeof document === 'undefined') return 'background'; // 没有 DOM 就当在后台
+            if (document.visibilityState === 'hidden') return 'hidden'; // 页面在后台
+            const dash = document.querySelector('.dspet-root')?.parentElement; // 桌宠的挂载容器，也就是整个主界面
+            if (!dash) return ''; // 还没挂载好就不判
+            if (dash.querySelector('[aria-busy="true"]')) return 'busy'; // 有元素正在忙碌（发送中、加载中）
+            if (dash.querySelector('textarea:focus')) return 'typing'; // 正在输入
+            const nodes = dash.querySelectorAll('*'); // 主界面里的节点
+            for (const node of nodes) { // 逐个看有没有正在跑
+              const running = node.__dshChat?.running; // dsh-client-store 挂在会话上的运行状态
+              if (running !== null && running !== undefined) return 'running'; // 有模型正在跑
+            } // 结束逐个检查
+            if (dash.querySelector('[class*="runningWhale"], [class*="running-whale"]')) return 'thinking'; // 对话区显示思考中动画
+            return ''; // 都没命中就是空闲
+          }; // 结束活动检测
 
           const runOpenCodeCheck = async (apiKey, silent = false) => { // 调用 Host 检查路由
             const trimmed = typeof apiKey === 'string' ? apiKey.trim() : ''; // 统一 Key 输入
@@ -2305,6 +2408,26 @@ window.__ModuleLoader__.load({
             };
           }, []);
 
+          React.useEffect(() => { // 空闲播报：隔一会儿看看有没有人用 DSH，没有就冒一句用量小结
+            let cancelled = false; // 卸载后不再播
+            let timer = null; // 定时器句柄
+            const lastAt = () => { try { return Number(window.localStorage.getItem(TOKEN_REPORT_LAST_KEY)) || 0; } catch (error) { return 0; } }; // 上次播报时间，刷新页面也沿用
+            const tick = () => { // 每步检查一次
+              timer = null; // 清掉已触发的句柄
+              if (cancelled) return; // 已卸载
+              const now = Date.now(); // 当前时刻
+              const quiet = !busyOverlaysRef.current && now - lastPoke.current > TOKEN_REPORT_IDLE_MS && dshActivity() === ''; // 没有浮层、没被摸过、DSH 也空闲
+              if (idleReportRef.current && quiet && now - lastAt() >= TOKEN_REPORT_INTERVAL_MS) { // 开关打开且到点了
+                try { window.localStorage.setItem(TOKEN_REPORT_LAST_KEY, String(now)); } catch (error) { /* 存储失败就按内存计时 */ } // 先记时间，避免重复播
+                playAnimRef.current('wave'); // 挥一下手引起注意
+                showUsageRecap(); // 冒泡说出小结
+              } // 结束播报条件
+              timer = setTimeout(tick, TOKEN_REPORT_STEP_MS); // 约三分钟后再看
+            }; // 结束单步检查
+            timer = setTimeout(tick, TOKEN_REPORT_STEP_MS); // 挂载后先等一会儿再看
+            return () => { cancelled = true; if (timer !== null) clearTimeout(timer); }; // 卸载时停掉
+          }, []); // 只挂一次
+
           React.useEffect(() => {
             let greeted = false;
             try {
@@ -2495,7 +2618,7 @@ window.__ModuleLoader__.load({
                     className: 'dspet-bubble',
                     role: 'status',
                   },
-                  bubble.text !== undefined ? bubble.text : t(bubble.key), // 动态文本或本地化键
+                  String(bubble.text !== undefined ? bubble.text : t(bubble.key)).trimEnd().split('\n').map((line, index) => h('div', { key: index, className: 'dspet-bubble-line' }, line)), // 动态文本或本地化键；按换行拆成多行，空行留着当段落间距
                 )
               : null,
             poke > 0 ? h(Hearts, { seed: poke }) : null,
@@ -2575,7 +2698,7 @@ window.__ModuleLoader__.load({
             monitorOpen ? h(OpenCodeMonitor, { t, view: monitorView, autoCheck: monitorAutoCheck, autoHours, onAutoHours, runCheck: runOpenCodeCheck, onClose: () => setMonitorOpen(false), onHistoryViewed: clearUnseen }) : null, // OpenCode 监控面板
             chatOpen ? h(ChatThread, { t, anchor: chatAnchor, messages: chatMessages, onSend: sendChat, onClose: closeChat, onClear: clearChat, loadModels: loadChatModels }) : null, // 双击弹出的对话面板，模型目录与清空由宠物侧处理
             usageOpen ? h(OpenCodeUsage, { t, runUsage: runOpenCodeUsage, onClose: () => setUsageOpen(false) }) : null, // 剩余用量面板
-            tokenOpen ? h(TokenUsage, { t, onClose: () => setTokenOpen(false) }) : null, // Token 用量面板
+            tokenOpen ? h(TokenUsage, { t, handleRef: tokenUsageRef, idleReport, onIdleReport: (value) => { setIdleReport(value); try { window.localStorage.setItem(TOKEN_REPORT_KEY, value ? '1' : '0'); } catch (error) { /* 忽略存储失败 */ } }, onClose: () => setTokenOpen(false) }) : null, // Token 用量面板：带上空闲播报开关与摘要句柄
             analysisOpen ? h(QuotaAnalysis, { t, runUsage: runOpenCodeUsage, ref: analysisRef, onClose: () => setAnalysisOpen(false) }) : null, // 用量节奏分析面板
           );
         }
