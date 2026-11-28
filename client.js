@@ -166,7 +166,7 @@ window.__ModuleLoader__.load({
         anEmptyHint: 'No token usage recorded for this slice yet.', // 该筛选下没有用量
         anStale: 'Showing the last saved reading.', // 旧读数
         tkIdleBubble: 'Idle recap', // 空闲气泡里的标签
-        tkIdleBubbleHint: 'Double-click me for the full breakdown.', // 空闲气泡里的引导语
+        tkIdleBubbleHint: 'Right-click me → Token usage for the full panel.', // 空闲气泡里的引导语：完整统计在右键菜单里，双击是对话
         tkIdleNoData: 'No model calls today yet.', // 本日还没有用量
         tkAutoReport: 'Idle recap', // 空闲播报开关标签
         tkAutoReportOn: 'On', // 空闲播报开启
@@ -384,7 +384,7 @@ window.__ModuleLoader__.load({
         anEmptyHint: '这个筛选下还没有记录到 token 用量。', // 该筛选下没有用量
         anStale: '展示的是上次保存的读数。', // 旧读数
         tkIdleBubble: '空闲播报', // 空闲气泡里的标签
-        tkIdleBubbleHint: '双击我看完整统计', // 空闲气泡里的引导语
+        tkIdleBubbleHint: '右键我 → Token 用量，看完整统计', // 空闲气泡里的引导语：完整统计在右键菜单里，双击是对话
         tkIdleNoData: '今天还没有模型调用。', // 本日还没有用量
         tkAutoReport: '空闲播报', // 空闲播报开关标签
         tkAutoReportOn: '开启', // 空闲播报开启
@@ -1727,7 +1727,7 @@ window.__ModuleLoader__.load({
             try { // 捕获失败
               if (tokenUsageRef.current !== null) { // 统计面板开着，直接用它的数据，少发一次请求
               const lines = tokenUsageRef.current.summarize(); // 现成摘要
-              if (lines.length > 0) showBubbleValue({ text: `${t('tkIdleBubble')}\n${lines.slice(0, 2).join('\n')}\n\n${t('tkIdleBubbleHint')}` }, 15000); // 冒泡播报
+              if (lines.length > 0) showBubbleValue({ text: `${t('tkIdleBubble')}\n${lines.slice(0, 2).join('\n')}\n\n${t('tkIdleBubbleHint')}` }, 15000); // 冒泡播报：标题 + 最多两句 + 右键引导
               return; // 不再请求
             } // 结束复用分支
             const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'; // 浏览器所在时区，周期边界按它算
@@ -2114,7 +2114,7 @@ window.__ModuleLoader__.load({
                 if (!payload?.ok) return; // 失败就这次不播
                 const lines = buildUsageSummary(payload, t); // 拼成短句
                 if (lines.length === 0) return; // 没内容不播
-                showBubbleValue({ text: `${t('tkIdleBubble')}\n${lines.slice(0, 2).join('\n')}\n\n${t('tkIdleBubbleHint')}` }, 15000); // 最多三行，保持简短
+                showBubbleValue({ text: `${t('tkIdleBubble')}\n${lines.slice(0, 2).join('\n')}\n\n${t('tkIdleBubbleHint')}` }, 15000); // 最多三行，保持简短；引导的是右键菜单，不是双击
               }) // 结束成功分支
               .catch(() => undefined); // 网络失败静默
           }; // 结束播报

@@ -375,7 +375,7 @@ Host 半区在 `/api/deepseek-pet/opencode/analysis`（GET）提供结果，参�
 本日 18 次调用 · 321.4 万 tokens
 deepseek-v4.1-flash 占 90%，基本都压在它身上
 
-双击我看完整统计
+右键我 → Token 用量，看完整统计
 ```
 
 数据走同一个 `/api/deepseek-pet/tokens/usage` 路由，带 `period=day` 只算本日；
