@@ -1725,12 +1725,7 @@ window.__ModuleLoader__.load({
           const load = async (force = false) => { // 拉一次统计
             setBusy(true); setError(''); // 进入加载态
             try { // 捕获失败
-              if (tokenUsageRef.current !== null) { // 统计面板开着，直接用它的数据，少发一次请求
-              const lines = tokenUsageRef.current.summarize(); // 现成摘要
-              if (lines.length > 0) showBubbleValue({ text: `${t('tkIdleBubble')}\n${lines.slice(0, 2).join('\n')}\n\n${t('tkIdleBubbleHint')}` }, 15000); // 冒泡播报：标题 + 最多两句 + 右键引导
-              return; // 不再请求
-            } // 结束复用分支
-            const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'; // 浏览器所在时区，周期边界按它算
+              const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'; // 浏览器所在时区，周期边界按它算，不再误引宠物组件的 tokenUsageRef
               const query = `timeZone=${encodeURIComponent(zone)}${force ? '&force=1' : ''}`; // 查询串
               const response = await fetch(hostRoute(`${TOKEN_USAGE_ROUTE}?${query}`), { headers: { accept: 'application/json' } }); // 请求统计路由
               const payload = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` })); // 解析响应
