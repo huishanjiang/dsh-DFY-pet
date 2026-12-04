@@ -674,13 +674,17 @@ window.__ModuleLoader__.load({
 @media (max-width: 520px) { .dspet-grid2 { grid-template-columns: 1fr; } } /* 窄屏改为单列 */
 .dspet-model-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; } /* 模型区标题行 */
 .dspet-model-actions { display: flex; align-items: center; gap: 10px; } /* 获取/全选按钮组 */
-.dspet-link { padding: 0; border: 0; background: none; color: var(--dsw-alias-brand-primary, #4d6bfe); font: inherit; font-size: 12px; cursor: pointer; } /* 文字按钮 */
+.dspet-link { display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, .12)); border-radius: 999px; background: var(--dsw-alias-bg-base, #ffffff); color: var(--dsw-alias-brand-primary, #4d6bfe); font: inherit; font-size: 12px; line-height: 1; white-space: nowrap; cursor: pointer; transition: background-color .15s ease, border-color .15s ease; } /* 文字按钮：改成带描边的胶囊，文字与边框之间不再贴死 */
+.dspet-link:hover:not(:disabled) { background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, .05)); border-color: var(--dsw-alias-border-l2, rgba(0, 0, 0, .2)); } /* 悬停时才显示出可点区域 */
+.dspet-link:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #4d6bfe); outline-offset: 1px; } /* 键盘聚焦可见环 */
 .dspet-link:disabled { opacity: .55; cursor: default; } /* 文字按钮禁用态 */
-.dspet-model-list { max-height: 180px; overflow: auto; margin-top: 2px; padding: 4px; border: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, .12)); border-radius: 8px; background: var(--dsw-alias-bg-base, #ffffff); } /* 可滚动的模型列表 */
-.dspet-model-row { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 6px; font-size: 12px; cursor: pointer; } /* 单个模型行 */
+.dspet-model-list { box-sizing: border-box; max-height: 216px; overflow: auto; overscroll-behavior: contain; margin-top: 2px; padding: 6px; border: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, .12)); border-radius: 10px; background: var(--dsw-alias-bg-base, #ffffff); } /* 可滚动的模型列表：加宽内边距让行与边框拉开距离，沿列表滚动不带动弹窗 */
+.dspet-model-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; font-size: 12px; line-height: 18px; cursor: pointer; } /* 单个模型行 */
+.dspet-model-row + .dspet-model-row { margin-top: 1px; } /* 相邻行留一丝缝，悬停底色不连成一片 */
 .dspet-model-row:hover { background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, .05)); } /* 模型行悬停 */
+.dspet-model-row > input[type="checkbox"] { flex: none; margin: 0; } /* 复选框去掉浏览器默认外边距，靠行的 gap 对齐 */
 .dspet-model-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; } /* 模型 ID 等宽显示 */
-.dspet-model-name { color: var(--dsw-alias-label-secondary, #6b6b76); font-size: 11px; } /* 模型显示名 */
+.dspet-model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-secondary, #6b6b76); font-size: 11px; } /* 模型显示名，过长省略避免撑破容器 */
 .dspet-model-empty { margin: 0; color: var(--dsw-alias-label-secondary, #6b6b76); font-size: 12px; line-height: 1.45; } /* 列表为空提示 */
 .dspet-manual { display: flex; gap: 6px; margin-top: 8px; } /* 手动添加行 */
 .dspet-manual .dspet-input { flex: 1; } /* 手动输入占满剩余宽度 */
