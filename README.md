@@ -445,13 +445,3 @@ plugin_manager install_bundle  ->  target: <this directory>
 
 新 bundle 可通过热更新生效。替换已安装的客户端 bundle，可能需要重新加载界面后
 才会载入新的动画版本。
-
-### 发布新版本
-
-```text
-npm pack --dry-run     # 核对文件清单（14 个文件，不缺素材）
-npm publish            # 需要 npm 登录并拥有该包名
-```
-
-`files` 清单是刻意写全的：`client.js`、`monitor.js`、语言包、精灵图集、图标和补丁
-都必须随包发布，否则安装后界面会空白或加载失败。
