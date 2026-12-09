@@ -21,6 +21,7 @@ const readConst = (name) => {
 };
 const SLEEP_AFTER_MS = readConst('EVENT_SLEEP_AFTER_MS'); // 睡眠门槛
 const DONE_COOLDOWN_MS = Number(/done: ([\d_]+)/.exec(source)?.[1].replace(/_/g, '')); // 完成冷却
+const MERGE_MS = readConst('EVENT_MERGE_MS'); // 合并窗口长度
 const BUBBLE_MS = [3600, 4200, 5200]; // 事件气泡的停留时长
 
 // ---- 最小 DOM ----
@@ -222,6 +223,7 @@ function createHarness(options = {}) {
   const byClass = (cls) => (root()?.descendants() ?? []).filter((n) => hasClass(n, cls));
 
   return {
+    document, // 暴露出来，回归测试靠它模拟「切回前台」
     timers,
     registry,
     render,
@@ -471,4 +473,96 @@ test('事件使用专属动作：思考是 think、完成是 nod', () => {
   h.setRunning(null);
   h.tick(); // 完成
   assert.equal(h.isV4Anim('nod'), true, `完成应当播 nod，实际样式：${JSON.stringify(h.spriteStyle())}`);
+});
+
+test('回归：后台跑完，切回前台要补说「跑完了」而不是静默吞掉', () => {
+  const h = createHarness({ hidden: true }); // 页面在后台
+  h.setRunning({ turn: 1 });
+  h.tick(); // 后台开始跑
+  h.setRunning(null);
+  h.tick(); // 后台跑完：此时不该冒气泡
+  assert.equal(h.bubbleText(), null, '后台不应该冒气泡');
+
+  h.document.visibilityState = 'visible'; // 用户切回前台
+  h.tick(); // 下一拍轮询要把它补说出去
+  assert.match(h.bubbleText() ?? '', /evDone/, `切回前台应当补说完成台词，实际：${h.bubbleText()}`);
+});
+
+test('回归：后台攒下的事件过太久就不再补说，避免冒出陈年旧消息', () => {
+  const { FakeDate, advance } = fakeDate();
+  const h = createHarness({ hidden: true, Date: FakeDate }); // 页面在后台，受控时钟
+  h.setRunning({ turn: 1 });
+  h.tick();
+  h.setRunning(null);
+  h.tick(); // 后台跑完，事件被攒下
+  advance(10 * 60_000); // 过了十分钟才回到前台
+  h.document.visibilityState = 'visible';
+  h.tick();
+  // 十分钟空闲会让她睡着，冒出梦话是正常的；要断言的是那条过期的「跑完了」没有被补说
+  assert.doesNotMatch(h.bubbleText() ?? '', /evDone/, `过期的后台事件不该再冒出来，实际：${h.bubbleText()}`);
+});
+
+test('回归：摸头唤醒时保留摸头台词，不被「我没睡」覆盖', () => {
+  const { FakeDate, advance } = fakeDate();
+  const h = createHarness({ Date: FakeDate });
+  h.tick();
+  advance(SLEEP_AFTER_MS + 1000);
+  h.tick(); // 睡着
+  assert.equal(h.isSleeping(), true, '应当先睡着');
+  h.dropBubbles();
+
+  h.poke(); // 用户点她唤醒
+  const pokeBubble = h.bubbleText();
+  assert.ok(pokeBubble !== null, '摸头应当有台词');
+
+  h.tick(); // 轮询消费唤醒记账
+  assert.equal(h.bubbleText(), pokeBubble, '唤醒不该盖掉用户刚点出来的摸头台词');
+  assert.doesNotMatch(h.bubbleText() ?? '', /evWake/, '被摸醒不该说「我没睡」');
+});
+
+test('回归：冷却期内的重复完成会被攒下，并在窗口到期后补说一句（不静默吞掉）', () => {
+  const { FakeDate, advance } = fakeDate();
+  const h = createHarness({ Date: FakeDate });
+  h.tick(); // 初始空闲
+  // 第一次完成：立刻播
+  h.setRunning({ turn: 1 });
+  advance(300);
+  h.tick();
+  h.setRunning(null);
+  advance(300);
+  h.tick();
+  assert.match(h.bubbleText() ?? '', /evDone/, '第一次完成应当立刻播');
+
+  // 冷却期内再完成一次：只攒不播（这一拍的气泡还是上一句）
+  h.setRunning({ turn: 1 });
+  advance(300);
+  h.tick();
+  h.setRunning(null);
+  advance(300);
+  h.tick();
+  assert.doesNotMatch(h.bubbleText() ?? '', /Plural/, '冷却期内不该立刻冒合并句');
+
+  // 冷却与合并窗口都过去后，空转必须把攒下的那几轮补说出来，而不是永远沉默
+  advance(DONE_COOLDOWN_MS + MERGE_MS + 100);
+  h.tick();
+  assert.match(h.bubbleText() ?? '', /evDone/, `窗口到期后应当补说完成类台词，实际：${h.bubbleText()}`);
+});
+
+test('回归：真实字典下，多条合并必须说到 Plural 那句，而不是退回单数句', () => {
+  // 直接从 client.js 里取翻译字典与显式合并句式表，验证「键存在且能取到译文」
+  const dictStart = source.indexOf('const DICTS = {');
+  const dictEnd = (() => { let d = 0; for (let i = source.indexOf('{', dictStart); i < source.length; i += 1) { if (source[i] === '{') d += 1; else if (source[i] === '}') { d -= 1; if (d === 0) return i + 1; } } return -1; })();
+  const DICTS = new Function(`${source.slice(dictStart, dictEnd).replace(/^const DICTS = /, 'return ')};`)();
+  const pluralStart = source.indexOf('const EVENT_LINES_PLURAL = {');
+  const pluralEnd = source.indexOf('};', pluralStart) + 2;
+  const PLURAL = new Function(`${source.slice(pluralStart, pluralEnd).replace(/^const EVENT_LINES_PLURAL = /, 'return ')};`)();
+
+  for (const lang of ['zh', 'en']) {
+    const t = (key) => (DICTS[lang][key] !== undefined ? DICTS[lang][key] : key); // 模拟真实翻译器：缺键就原样返回
+    for (const kind of ['done', 'error']) {
+      const usable = PLURAL[kind].filter((key) => t(key) !== key); // 能取到译文的合并句
+      assert.ok(usable.length > 0, `${lang} 的 ${kind} 必须有可用的合并句式，否则合并时会退回单数句`);
+      assert.notEqual(t(usable[0]), '', `${lang} 的 ${kind} 合并句不能是空串`);
+    }
+  }
 });

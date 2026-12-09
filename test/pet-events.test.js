@@ -14,7 +14,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(here, '..', 'client.js'), 'utf8');
 
 // 需要抽取的函数名，以及必须一起带上的常量。
-const FUNCTIONS = ['readDshPhase', 'diffDshPhase', 'createEventState', 'planEvent', 'pickEventLine', 'decideEventPhase'];
+const FUNCTIONS = ['readDshPhase', 'diffDshPhase', 'createEventState', 'recordEvent', 'planEvent', 'pickEventLine', 'decideEventPhase'];
 const CONSTANTS = ['EVENT_SLEEP_AFTER_MS', 'EVENT_MERGE_MS', 'EVENT_COOLDOWN'];
 
 function sliceDeclaration(name) { // 从源码里切出一个顶层 function 声明
@@ -45,6 +45,7 @@ const {
   readDshPhase,
   diffDshPhase,
   createEventState,
+  recordEvent,
   planEvent,
   pickEventLine,
   decideEventPhase,
@@ -113,36 +114,62 @@ test('diffDshPhase：读不到数据时一律不播', () => {
 
 test('planEvent：思考没有冷却，每次都直接播', () => {
   const state = createEventState();
-  assert.equal(planEvent(state, 'thinking', 1000).action, 'play');
-  assert.equal(planEvent(state, 'thinking', 1100).action, 'play');
+  assert.equal(recordEvent(state, 'thinking', 1000).action, 'play');
+  assert.equal(recordEvent(state, 'thinking', 1100).action, 'play');
 });
 
 test('planEvent：完成在冷却期内转成合并并累加计数', () => {
   const state = createEventState();
-  assert.equal(planEvent(state, 'done', 100_000).action, 'play');
-  const merged = planEvent(state, 'done', 105_000); // 5 秒后又完成一次，仍在 30 秒冷却内
+  assert.equal(recordEvent(state, 'done', 100_000).action, 'play');
+  const merged = recordEvent(state, 'done', 105_000); // 5 秒后又完成一次，仍在 30 秒冷却内
   assert.equal(merged.action, 'merge');
   assert.equal(merged.count, 1);
-  const again = planEvent(state, 'done', 106_000);
+  const again = recordEvent(state, 'done', 106_000);
   assert.equal(again.count, 2);
 });
 
-test('planEvent：冷却期结束后重新播出并清空计数', () => {
+test('planEvent：合并窗口到期后把攒下的事件补说成一句，条数含首播那条', () => {
   const state = createEventState();
-  planEvent(state, 'done', 100_000);
-  planEvent(state, 'done', 105_000); // 进入合并
-  const later = planEvent(state, 'done', 100_000 + 30_001); // 冷却已过
+  recordEvent(state, 'done', 100_000); // 第一条立刻播（单数句）
+  recordEvent(state, 'done', 101_000); // 窗口内：攒着
+  recordEvent(state, 'done', 102_000); // 窗口内：再攒一条
+  recordEvent(state, 'done', 103_000); // 窗口内：再攒一条
+  const later = planEvent(state, 'done', 100_000 + EVENT_MERGE_MS + 1); // 纯检查触发补说
   assert.equal(later.action, 'play');
-  assert.equal(state.count.done, 0);
+  assert.equal(later.count, 4, '一共发生了 4 轮，合并句必须说 4，不能漏掉首播那条');
+  assert.equal(state.count.done - state.spoken.done, 0, '说过之后不该再有积压，否则会重复播');
+});
+
+test('planEvent：连续两批积压，第二次补说要在上一次的基础上继续数', () => {
+  const state = createEventState();
+  recordEvent(state, 'done', 0); // 首播
+  recordEvent(state, 'done', 1000); // 攒
+  recordEvent(state, 'done', 2000); // 攒
+  const first = planEvent(state, 'done', EVENT_MERGE_MS + 1);
+  assert.equal(first.count, 3, '第一批应说 3 轮');
+  recordEvent(state, 'done', EVENT_MERGE_MS + 1000); // 第二批
+  recordEvent(state, 'done', EVENT_MERGE_MS + 2000);
+  const second = planEvent(state, 'done', EVENT_MERGE_MS * 2 + 2);
+  assert.equal(second.count, 5, '累计 5 轮，不能说成 2 轮或 3 轮');
+});
+
+test('planEvent：没有新事件时窗口到期返回 idle，不播空句', () => {
+  const state = createEventState();
+  recordEvent(state, 'done', 100_000); // 播一次，开窗口
+  state.count.done += 1; // 模拟窗口内又来了一条（但不经过 recordEvent，模拟补播路径的纯检查）
+  state.spoken.done = state.count.done; // 假设这条已经被说出口
+  const later = planEvent(state, 'done', 100_000 + EVENT_MERGE_MS + 1); // 纯检查：不该再说一句
+  assert.equal(later.action, 'idle', `没有积压时应返回 idle，实际 ${later.action}`);
 });
 
 test('planEvent：合并窗口内的报错也能累加，不会丢事件', () => {
   const state = createEventState();
-  planEvent(state, 'error', 50_000);
-  const merged = planEvent(state, 'error', 55_000); // 15 秒冷却内
+  recordEvent(state, 'error', 50_000); // 第一条立刻播
+  const merged = recordEvent(state, 'error', 50_000 + 1000); // 窗口内
   assert.equal(merged.action, 'merge');
-  const still = planEvent(state, 'error', 55_000 + EVENT_MERGE_MS - 1); // 仍在合并窗口
-  assert.equal(still.action, 'merge');
+  const later = recordEvent(state, 'error', 50_000 + EVENT_MERGE_MS + 1); // 窗口到期
+  assert.equal(later.action, 'play', '窗口到期必须把攒下的报错说出去，不能静默吞掉');
+  assert.ok(later.count >= 2, `合并句应带上条数，实际 ${later.count}`);
 });
 
 test('pickEventLine：只有一句时直接返回，不与上次比较', () => {

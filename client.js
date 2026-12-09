@@ -69,6 +69,7 @@ window.__ModuleLoader__.load({
     const EVENT_POLL_MS = 1250; // 轮询会话运行状态的间隔：刻意避开 wave 动画复位定时器的 1120+80=1200，免得两者节拍咬死
     const EVENT_SLEEP_AFTER_MS = 10 * 60_000; // 超过十分钟没有任何会话在跑就当她睡着了
     const EVENT_MERGE_MS = 8_000; // 这段时间里重复的完成／报错累加成一句
+    const EVENT_STALE_MS = 2 * 60_000; // 后台攒下的事件超过两分钟就不再补说，避免切回来时冒出过期的旧消息
     const EVENT_COOLDOWN = { thinking: 0, done: 30_000, error: 15_000, sleep: 0, wake: 0 }; // 每类事件的最小播报间隔，完成最吵所以压得最长
     const EVENT_ANIM = { // 每类事件对应的专属动作
       thinking: 'think', // 托腮思考
@@ -83,6 +84,11 @@ window.__ModuleLoader__.load({
       error: ['evError1', 'evError2'], // 异常结束
       sleep: ['evSleep1'], // 睡着
       wake: ['evWake1', 'evWake2'], // 醒来
+    };
+
+    const EVENT_LINES_PLURAL = { // 多条合并时专用的句式，显式登记，不去猜键名规律
+      done: ['evDone2Plural'], // 「连着跑完好几轮了」
+      error: ['evError2Plural'], // 「连续出错好几次了」
     };
 
     /* 6 columns x 3 rows, 144 x 168 per cell: idle 6, wave 4, jump 5. */
@@ -242,7 +248,8 @@ window.__ModuleLoader__.load({
         evError2Plural: 'Something failed a few times — worth a look.', // 多条报错合并
         evSleep1: 'Zzz… wake me if anything needs me.', // 长时间闲置睡着
         evWake1: 'Mm… I was not sleeping.', // 醒来
-        evWake2: 'Oh — back to work?', // 醒来        tkTitle: 'Token usage', // Token 用量面板标题
+        evWake2: 'Oh — back to work?', // 醒来
+        tkTitle: 'Token usage', // Token 用量面板标题（曾被上一行注释吞掉，补回）
         tkDesc: 'Aggregated from this machine’s DSH session logs. Cached reads count toward the total.', // 面板说明
         tkPeriodDay: 'Today', // 本日周期
         tkPeriodWeek: 'Week', // 本周周期
@@ -474,7 +481,8 @@ window.__ModuleLoader__.load({
         evError2Plural: '连续出错好几次了，值得看一眼。', // 多条报错合并
         evSleep1: 'Zzz……有事再叫我。', // 长时间闲置睡着
         evWake1: '唔……我没睡。', // 醒来
-        evWake2: '哦，继续干活？', // 醒来        tkTitle: 'Token 用量统计', // Token 用量面板标题
+        evWake2: '哦，继续干活？', // 醒来
+        tkTitle: 'Token 用量统计', // Token 用量面板标题（曾被上一行注释吞掉，补回）
         tkDesc: '从本机 DSH 会话日志聚合而来，缓存命中也计入总量。', // 面板说明
         tkPeriodDay: '本日', // 本日周期
         tkPeriodWeek: '本周', // 本周周期
@@ -1010,26 +1018,47 @@ window.__ModuleLoader__.load({
     } // 结束相位比较
 
     function createEventState() { // 事件节流状态的初始值
-      return { lastAt: {}, count: {}, mergeUntil: {} }; // 上次播出时间、待播计数、合并窗口截止
+      // count：累计事件条数；spoken：已说出口的条数（两者之差就是要补说的「好几轮」）；
+      // saidShown：上一次开口时那句里已经讲过几条（补说时要把它算进「一共几轮」）；
+      // mergeUntil：一句话说完后留出的紧凑合并窗口，窗口内再来的事件攒着一起说
+      return { lastAt: {}, count: {}, spoken: {}, saidShown: {}, mergeUntil: {} }; // 按事件类型分表记账
     } // 结束初始状态
 
-    function planEvent(state, kind, now) { // 按冷却与合并窗口决定这次怎么播
-      const mergedUntil = state.mergeUntil[kind] ?? 0; // 当前合并窗口的截止时间
-      if (mergedUntil > now) { // 还在合并窗口里
-        state.count[kind] = (state.count[kind] ?? 0) + 1; // 只累加待播数量
-        return { action: 'merge', count: state.count[kind] }; // 交给调用方稍后合成一句
-      } // 结束合并分支
-      const last = state.lastAt[kind] ?? 0; // 该类事件上次播出的时间
-      const cooldown = EVENT_COOLDOWN[kind] ?? 0; // 该类事件的冷却时间
-      if (cooldown > 0 && now - last < cooldown) { // 冷却中：转成合并而不是丢弃
-        state.count[kind] = (state.count[kind] ?? 0) + 1; // 累加待播数量
-        state.mergeUntil[kind] = now + EVENT_MERGE_MS; // 开一个合并窗口
-        return { action: 'merge', count: state.count[kind] }; // 等窗口结束再播
-      } // 结束冷却分支
-      state.lastAt[kind] = now; // 记录本次播出时间
-      state.count[kind] = 0; // 清掉待播计数
-      state.mergeUntil[kind] = 0; // 清掉合并窗口
-      return { action: 'play', count: 1 }; // 立刻播一次
+    function recordEvent(state, kind, now) { // 记下一个真实发生的事件，并决定这一拍怎么说
+      state.count[kind] = (state.count[kind] ?? 0) + 1; // 只有真实事件才累加，空转检查不能虚增
+      return planEvent(state, kind, now); // 交给统一的排程判定
+    } // 结束事件记录
+
+    function planEvent(state, kind, now) { // 决定这次是立刻说、攒着、还是把攒下的补说掉；本身不改动事件计数
+      const spoken = state.spoken[kind] ?? 0; // 已经说出口的条数
+      const backlog = (state.count[kind] ?? 0) - spoken; // 攒着还没说的条数
+      const cooldown = EVENT_COOLDOWN[kind] ?? 0; // 该类事件的冷却时间；0 表示不节流（如思考）
+      if (cooldown === 0) { // 不节流的事件每次都直接说，不能进合并窗口
+        state.spoken[kind] = state.count[kind] ?? 0; // 记下已说到第几条
+        state.saidShown[kind] = 1; // 这次只讲了一条
+        state.lastAt[kind] = now; // 记录播出时间
+        state.mergeUntil[kind] = 0; // 不开窗口
+        return { action: 'play', count: 1 }; // 每次都播单数句
+      } // 结束不节流分支
+      if (spoken === 0) { // 这一类还从没说过：第一条必须立刻说，否则观感就是「没反应」
+        state.spoken[kind] = state.count[kind] ?? 0; // 记下已说到第几条
+        state.saidShown[kind] = 1; // 这次只讲了一条
+        state.lastAt[kind] = now; // 记录播出时间
+        state.mergeUntil[kind] = now + EVENT_MERGE_MS; // 开一个合并窗口，让紧随其后的事件攒成一句
+        return { action: 'play', count: 1 }; // 单数句
+      } // 结束首播分支
+      if (now < (state.mergeUntil[kind] ?? 0)) { // 还在合并窗口内：攒着，凑成一句「好几轮」
+        return { action: 'merge', count: backlog }; // 不播，等窗口到期由调用方补说
+      } // 结束攒着分支
+      if (backlog <= 0) { // 窗口过了但没有新事件：什么都不用说
+        return { action: 'idle', count: 0 }; // 空转
+      } // 结束空转分支
+      const shown = backlog + (state.saidShown[kind] ?? 0); // 「一共几轮」= 这句里的新条数 + 上一句已经讲过的那条
+      state.spoken[kind] = state.count[kind] ?? 0; // 把攒下的这几条一次说清
+      state.saidShown[kind] = shown; // 下次补说接着往上数，避免「4 轮说成 3 轮」
+      state.lastAt[kind] = now; // 记录播出时间
+      state.mergeUntil[kind] = now + EVENT_MERGE_MS; // 再开一个窗口，接住接下来的一串
+      return { action: 'play', count: shown }; // 合并句：带上条数好说「好几轮」
     } // 结束事件排程
 
     function pickEventLine(lines, previousIndex, random = Math.random) { // 从候选里挑一句，尽量不和上次重复
@@ -2589,7 +2618,7 @@ window.__ModuleLoader__.load({
             // 诊断入口：在控制台执行 __dshPetDiag() 就能看到轮询到底读到了什么，便于排查「没反应」是没检测到还是没播报
             try {
               window.__dshPetDiag = () => ({
-                version: '2.12.0', // 与 package.json 对齐：用来确认浏览器加载的是不是最新 bundle
+                version: '2.12.1', // 与 package.json 对齐：用来确认浏览器加载的是不是最新 bundle
                 online: phaseRef.current.online, // 是否认为页面已就绪
                 running: phaseRef.current.running, // 上次读到的运行状态
                 failed: phaseRef.current.failed, // 上次读到的失败状态
@@ -2602,20 +2631,42 @@ window.__ModuleLoader__.load({
             let cancelled = false; // 卸载或开关变化后不再播
             let timer = null; // 轮询句柄
             const merger = createEventState(); // 冷却与合并状态，只在本次挂载内有效
+            let pending = null; // 页面在后台时发生、还没来得及说出口的事件：{ kind, count, at }
             const say = (kind, count) => { // 把一次事件播成动画加气泡；声明早于 showBubble，但只在轮询回调里调用，不会碰到暂时性死区
               const now = Date.now(); // 当前时刻
               if (!busyOverlaysRef.current && now - lastPoke.current > 2000) playAnimRef.current(EVENT_ANIM[kind] ?? 'wave'); // 每个事件配一个专属动作，没被刚摸过才播
-              if (document.visibilityState === 'hidden') return; // 页面在后台只摆动作不出气泡，回来时不会看到过期消息
+              if (document.visibilityState === 'hidden') { pending = { kind, count, at: now }; return; } // 后台只摆动作不冒泡，先记下来等回到前台再补说
               let lines = EVENT_LINES[kind] ?? []; // 候选台词键
-              if (count > 1) lines = lines.flatMap((key) => { // 多条合并时只保留带数量的句式
-                const plural = key.replace(/1$/, '2Plural'); // 合并句式统一叫 xxx2Plural
-                return t(plural) === plural ? [] : [plural]; // 翻译器找不到时原样返回键名，据此排除
-              }); // 结束合并句式筛选
+              if (count > 1) { // 多条合并时优先用带数量的句式
+                const pluralKeys = (EVENT_LINES_PLURAL[kind] ?? []); // 该类事件专用的合并句式，显式登记，不靠键名规律猜
+                const plurals = pluralKeys.filter((key) => { // 逐个确认翻译器里确实有这句
+                  const text = t(key); // 取一次译文：缺键时翻译器通常会原样返回键名
+                  return text !== key && text !== `[${key}]`; // 找不到就跳过，别把键名当台词念出来
+                }); // 结束合并句式收集
+                lines = plurals.length > 0 ? plurals : lines; // 一个合并句都取不到就退回普通句，宁可说单数也不能什么都不说
+              } // 结束合并句式筛选
               const picked = pickEventLine(lines, lastEventLine.current[kind] ?? -1); // 挑一句且尽量不重复
               if (picked.key === '') return; // 没有可用台词就只留动画
               lastEventLine.current[kind] = picked.index; // 记住下标，下次避开
               showBubble(picked.key, count > 1 ? 5200 : 4200); // 合并后的消息多留一会儿
             }; // 结束播报
+            const flushPending = (now) => { // 回到前台时补说一件攒下的事件；过期的直接丢掉，免得冒出几小时前的旧消息
+              if (pending === null || document.visibilityState === 'hidden') return; // 没攒下东西，或还在后台
+              if (now - pending.at > EVENT_STALE_MS) { pending = null; return; } // 太旧了，说出口也没意义
+              const item = pending; // 先取出再清空，避免 say 里再次写入时互相覆盖
+              pending = null; // 只补说一次
+              say(item.kind, item.count); // 补说那句气泡；动作在后台已经播过，不重复抢动画
+            }; // 结束补说
+            const flushEvents = (now) => { // 空转时检查：合并窗口到期了就把攒下的事件补说成一句
+              for (const kind of Object.keys(merger.mergeUntil ?? {})) { // 只检查开过窗口的类型
+                const until = merger.mergeUntil[kind] ?? 0; // 窗口截止时间
+                if (until === 0 || until > now) continue; // 没开窗或还没到期
+                const backlog = (merger.count[kind] ?? 0) - (merger.spoken[kind] ?? 0); // 真有攒着的才算，避免空说
+                if (backlog <= 0) continue; // 没有积压就不打扰
+                const plan = planEvent(merger, kind, now); // 只做判定与兑现，不累加计数
+                if (plan.action === 'play') say(kind, plan.count); // 把攒下的几句合成一句说出来
+              } // 结束窗口检查
+            }; // 结束空转补播
             const tick = () => { // 每次轮询
               timer = null; // 清掉已触发的句柄
               if (cancelled) return; // 已卸载
@@ -2628,27 +2679,34 @@ window.__ModuleLoader__.load({
               phaseRef.current = next; // 记住本次读数
               if (event !== null) { // 真的发生了状态变化
                 idleSinceRef.current = now; // 有动静就重置闲置计时
-                const plan = planEvent(merger, event, now); // 过冷却与合并窗口
-                if (plan.action === 'play') say(event, 1); // 直接播
+                const plan = recordEvent(merger, event, now); // 真实事件：累加计数并决定怎么说
+                if (plan.action === 'play') say(event, plan.count); // 直接播，带上新增条数好说「好几轮」
               } // 结束边沿处理
+              flushEvents(now); // 边沿之外的每一拍都查一次，把攒够的事件补说掉
+              flushPending(now); // 回到前台就把后台攒下的那句补上
               const want = decideEventPhase({ running: next.running, asleep: asleepRef.current && !wokeByPokeRef.current, now, idleSince: idleSinceRef.current }); // 被摸过就不算还在睡
-              if (wokeByPokeRef.current && want !== 'sleep') { wokeByPokeRef.current = false; } // 记账用完就清，下一次睡着仍然生效
               if (want === 'sleep' && !asleepRef.current) { // 刚刚睡着
                 asleepRef.current = true; // 标记睡眠，醒来才不会重复播
                 lastEventLine.current = lastEventLine.current ?? {}; // 保证台词下标表存在
                 if (busyOverlaysRef.current === false) showBubble(EVENT_LINES.sleep[0], 3600); // 没有面板挡着才说梦话
                 playAnimRef.current('sleep'); // 切到睡觉动画
               } else if (want !== 'sleep' && asleepRef.current) { // 从睡着回到清醒
+                const byPoke = wokeByPokeRef.current; // 是不是被摸醒的：摸头时已经冒过摸头台词，这里不能再盖掉
                 asleepRef.current = false; // 先复位，避免反复触发
                 idleSinceRef.current = now; // 关键：醒来即重新起算闲置时间，否则下一拍又会因为旧时间戳立刻睡回去
                 const plan = planEvent(merger, 'wake', now); // 醒来也走一次节流，防止快速抖动
-                if (plan.action === 'play') { playAnimRef.current('wave'); say('wake', 1); } // 挥挥手表示醒了
+                if (byPoke) { // 摸醒：只把动画切回待机，台词留给用户刚点出来的那句
+                  if (plan.action === 'play') playAnimRef.current('idle'); // 动画也别再抢，避免和摸头的蹦跳打架
+                } else if (plan.action === 'play') { playAnimRef.current('wave'); say('wake', plan.count); } // 被新任务唤醒才说「哦，继续干活？」
                 else playAnimRef.current('idle'); // 被节流挡掉也要先切回待机，不然会一直停在睡着的那一帧
+                wokeByPokeRef.current = false; // 记账已用完就清，下一次睡着仍然生效（必须放在读完 byPoke 之后）
               } // 结束状态切换
               timer = setTimeout(tick, EVENT_POLL_MS); // 安排下一次
             }; // 结束单次轮询
             timer = setTimeout(tick, EVENT_POLL_MS); // 挂载后稍等一拍再开始，避免首帧读不到容器
-            return () => { cancelled = true; if (timer !== null) clearTimeout(timer); }; // 卸载时停掉
+            const onVisible = () => { if (document.visibilityState === 'visible') flushPending(Date.now()); }; // 切回前台立刻补说，不等下一拍轮询
+            document.addEventListener?.('visibilitychange', onVisible); // 监听可见性变化；老宿主没有该方法就跳过
+            return () => { cancelled = true; if (timer !== null) clearTimeout(timer); document.removeEventListener?.('visibilitychange', onVisible); }; // 卸载时停掉并解绑
           }, [eventReport]); // 只依赖开关，重渲染不重建轮询
 
           React.useEffect(() => { // 空闲播报：隔一会儿看看有没有人用 DSH，没有就冒一句用量小结
