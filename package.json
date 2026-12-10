@@ -1,6 +1,6 @@
 {
   "name": "dsh-dfy-pet",
-  "version": "2.13.8",
+  "version": "2.14.0",
   "description": "DeepSeek 大肥鱼娘 Q 版桌宠：会呼吸、挥手、蹦跳，点一下会说话，还能拖着走。会盯着会话状态，开始思考、跑完、出错时冒一句，闲置久了会睡着。右键可配置 AI 中转站、查看 OpenCode Go 模型与配额、5 小时/周/月剩余额度、额度消耗节奏分析（会不会撑不到刷新 / 会不会用不完），以及本日、本周、本月的 Token 用量与模型分布统计。聊着聊着她还会记住你的偏好（称呼、回答风格等），可随时查看、修改或清空。社区二创形象。",
   "license": "Apache-2.0",
   "keywords": [
@@ -63,6 +63,6 @@
     "@deepseek-ai/dsh-credentials": ">=0.2.1-rc.2 <0.3.0"
   },
   "scripts": {
-    "test": "node --test --test-force-exit test/*.test.js"
+    "test": "node --test test/*.test.js"
   }
 }

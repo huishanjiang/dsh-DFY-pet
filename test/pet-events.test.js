@@ -82,6 +82,11 @@ test('readDshPhase：有 data-running 就是正在跑', () => {
   assert.equal(readDshPhase(fakeScope({ running: false })).running, false);
 });
 
+test('readDshPhase：会话服务说在跑时，没有 DOM 标记也算运行中', () => {
+  assert.equal(readDshPhase(fakeScope({ running: false }), true).running, true); // 后台或其他面板的回合：当前视图里没有 data-chat-running
+  assert.equal(readDshPhase(fakeScope({ running: false }), false).running, false); // 两路信号都没有才算空闲
+});
+
 test('readDshPhase：有 data-error 就标记失败', () => {
   assert.equal(readDshPhase(fakeScope({ failed: true })).failed, true);
   assert.equal(readDshPhase(fakeScope({ running: true, failed: true })).failed, true);

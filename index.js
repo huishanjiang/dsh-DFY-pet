@@ -7,7 +7,7 @@
  * filesystem work happens here so the browser never needs CORS access or a
  * writable local directory.
  */
-import { performCheck, performUsageCheck, readHistory, readStatus, normalizeWebOrigin, KEY_REF } from './monitor.js'; // 监控实现、额度查询与凭据引用
+import { performCheck, performUsageCheck, readHistory, readStatus, normalizeWebOrigin, KEY_REF, UsageInputError } from './monitor.js'; // 监控实现、额度查询、凭据引用与参数错误类型
 import { collectTokenUsage } from './token-usage.js'; // 会话日志里的 Token 用量聚合
 import { analyzeQuota } from './quota-forecast.js'; // OpenCode 额度节奏分析与预估
 
@@ -38,6 +38,15 @@ export function apply(ctx) { // 注册监控路由
   const readSessionQuery = () => (typeof ctx.get === 'function' ? ctx.get('sessionQuery') : ctx.sessionQuery); // 延迟取会话查询服务
   const routes = ctx.connection.fetch; // Host 认证路由注册表
   let queue = Promise.resolve(); // 串行化检查，避免并发写快照
+  const sessionActivity = new Map(); // 会话 id 到最近一次事件时间：用量统计据此跳过很久没动静的会话，不必每次重放全部日志
+  try { // 宿主没有会话事件通道时只是退化成全量扫描，不影响结果
+    ctx.effect(() => ctx.on('session/event', (session, event) => { // 订阅所有会话事件，只记时间
+      const id = session?.id; // 会话 id
+      const time = event?.time; // 事件时间戳
+      if (typeof id !== 'string' || typeof time !== 'number' || !Number.isFinite(time)) return; // 脏数据直接跳过
+      if (time > (sessionActivity.get(id) ?? 0)) sessionActivity.set(id, time); // 只往前推进，乱序事件不会把时间改小
+    }), 'deepseek-pet: session activity'); // 交给插件生命周期统一注销
+  } catch (error) { /* 没有事件通道就退化成全量扫描 */ }
   const enqueue = (task) => { // 把任务接入串行队列
     const run = queue.then(task, task); // 前一个任务结束后执行
     queue = run.then(() => undefined, () => undefined); // 吞掉错误以保持队列
@@ -133,10 +142,10 @@ export function apply(ctx) { // 注册监控路由
           if (candidate.length === 0) continue; // 未填写就跳过
           normalizeWebOrigin(candidate); // 非法地址直接抛 400
         } // 结束地址校验
-        const result = await enqueue(() => performUsageCheck({ apiKey, signal: request.signal, usageUrl, fallbackUrl, orgId })); // 串行查询，避免与检查同时写目录
+        const result = await enqueue(() => performUsageCheck({ apiKey, explicitKey: provided.length > 0, signal: request.signal, usageUrl, fallbackUrl, orgId })); // 串行查询，并告知这次 Key 是用户现填的还是读取的
         return jsonResponse({ ok: true, ...result }); // 返回三窗口额度与来源
       } catch (error) { // 查询失败
-        const status = error instanceof Error && /接口地址|API Key/.test(error.message) ? 400 : 502; // 参数错误用 400，上游错误用 502
+        const status = error instanceof UsageInputError ? 400 : 502; // 参数问题用 400，上游故障用 502
         return errorResponse(error, status); // 返回可读原因
       } // 结束异常
     }, // 结束额度处理器
@@ -157,7 +166,7 @@ export function apply(ctx) { // 注册监控路由
         const vendor = (url.searchParams.get('vendor') ?? '').slice(0, 128); // 可选：只统计某个供应商
         const model = (url.searchParams.get('model') ?? '').slice(0, 128); // 可选：只统计某个模型
         const period = (url.searchParams.get('period') ?? '').slice(0, 16); // 可选：只算某个周期，气泡只取本日时用
-        const result = await collectTokenUsage(sessionQuery, { timeZone, force, vendor, model }); // 聚合会话日志里的用量
+        const result = await collectTokenUsage(sessionQuery, { timeZone, force, vendor, model, lastActivity: sessionActivity }); // 聚合会话日志里的用量，带上活动时间表以跳过冷会话
         const trimmed = period.length > 0 && result.periods[period] !== undefined ? { ...result, periods: { [period]: result.periods[period] } } : result; // 只保留指定周期，省掉没用到的序列
         return jsonResponse({ ok: true, ...trimmed }); // 返回统计结果
       } catch (error) { // 统计失败
@@ -180,7 +189,7 @@ export function apply(ctx) { // 注册监控路由
         const force = url.searchParams.get('force') === '1'; // 是否跳过会话日志缓存
         const vendor = (url.searchParams.get('vendor') ?? '').slice(0, 128); // 供应商筛选
         const model = (url.searchParams.get('model') ?? '').slice(0, 128); // 模型筛选
-        const result = await enqueue(() => analyzeQuota(sessionQuery, { timeZone, force, vendor, model })); // 串行执行，避免与读数的写入互相踩
+        const result = await enqueue(() => analyzeQuota(sessionQuery, { timeZone, force, vendor, model, lastActivity: sessionActivity })); // 串行执行，带上活动时间表，避免与读数的写入互相踩
         return jsonResponse({ ok: true, ...result }); // 返回预估结果
       } catch (error) { // 分析失败
         return errorResponse(error, 500); // 以 500 返回原因

@@ -9,15 +9,17 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(here, '..', 'client.js'), 'utf8');
+const liveHarnesses = new Set(); // 本次测试创建过的沙箱收尾函数，用例结束后统一调用
+afterEach(() => { for (const dispose of liveHarnesses) dispose(); liveHarnesses.clear(); }); // 每个用例结束就掐断定时器，避免测试进程卡着不退出
 
 
 // ---- 纯函数：从源码里切出来 ----
-const CONSTANTS = ['MEMORY_MAX_ITEMS', 'MEMORY_MAX_TEXT', 'MEMORY_MAX_KEY', 'MEMORY_TTL_MS', 'MEMORY_INJECT_PER_TURN', 'MEMORY_TAG'];
-const FUNCTIONS = ['isPlainObject', 'memoryText', 'memoryKey', 'normalizeMemoryItem', 'normalizeMemoryStore', 'mergeMemory', 'removeMemory', 'extractMemory', 'memoryItemsFor', 'renderMemoryRules', 'renderMemory', 'hasCjk', 'isRememberRequest', 'memoryFromUtterance', 'memoryText', 'memoryKey', 'parseIntent', 'buildIntentPrompt', 'applyParams'];
+const CONSTANTS = ['MEMORY_MAX_ITEMS', 'MEMORY_MAX_TEXT', 'MEMORY_MAX_KEY', 'MEMORY_TTL_MS', 'MEMORY_INJECT_PER_TURN', 'MEMORY_MARK_OPEN', 'INTENT_KEYS', 'INTENT_KEY_LABELS']; // 解析器依赖允许键清单，标记扫描依赖开头常量
+const FUNCTIONS = ['isPlainObject', 'memoryText', 'memoryKey', 'normalizeMemoryItem', 'normalizeMemoryStore', 'mergeMemory', 'removeMemory', 'findMemoryMarks', 'extractMemory', 'memoryItemsFor', 'renderMemoryRules', 'renderMemory', 'hasCjk', 'isRememberRequest', 'memoryFromUtterance', 'memoryText', 'memoryKey', 'parseIntent', 'buildIntentPrompt', 'applyParams'];
 
 function sliceConstant(name) { // 顶层常量的完整一行
   const start = source.indexOf(`    const ${name} = `);
@@ -72,6 +74,22 @@ test('记忆：从回复里剥掉标记，正文不残留', () => {
   assert.equal(result.store.items.length, 1);
   assert.equal(result.changed, true);
   assert.ok(!extractMemory({ items: [] }, '没事[memory:{坏掉的}]', NOW).text.includes('[memory'));
+});
+
+test('记忆：正文里带方括号的标记也能剥掉，坏标记照样不残留', () => {
+  const withBrackets = extractMemory({ items: [] }, '好。\n[memory:{"key":"reply-style","text":"用 [重点] 标出结论"}]\n完。', NOW);
+  assert.equal(withBrackets.text, '好。\n完。'); // 正文里出现 [] 不能被当成标记结尾，否则标记会整段漏到气泡里
+  assert.equal(withBrackets.keys[0].text, '用 [重点] 标出结论');
+  const broken = extractMemory({ items: [] }, '行。\n[memory:{"key":"a","text":"没写完"}\n', NOW); // 少了收尾方括号
+  assert.ok(!broken.text.includes('[memory'), '坏标记也要从正文里删掉');
+  assert.equal(broken.dropped, 1, '截断的标记也算一次没记上，用户至少要被告知'); // 半截标记既不记入记忆，也不留在正文里
+  const badJson = extractMemory({ items: [] }, '行。[memory:{坏掉的}]', NOW);
+  assert.equal(badJson.dropped, 1); // 成对但解析失败：调用方据此提示「这次没记下」
+});
+
+test('语义解析：键不规范但正文有效时，落 note 而不是整个丢掉', () => {
+  assert.deepEqual(parseIntent('{"remember":true,"key":"称呼","text":"称呼用户为老板"}'), { remember: true, key: 'note', text: '称呼用户为老板' }); // 中文键会被规范化清空
+  assert.equal(parseIntent('{"remember":true,"key":"","text":""}'), null); // 正文为空才算真没解析出来
 });
 
 test('记忆：空记忆也带上写入规则，否则她永远学不会记', () => {
@@ -152,11 +170,12 @@ function createHarness(options = {}) { // 搭一个最小环境把 Pet 跑起来
   const effects = [];
   const refs = [];
   const slots = [];
+  const cleanups = new Map(); // 每个 effect 槽位的清理函数：真实 React 重跑前会先调用上一次的，这里照做才不会积压定时器
   let cursor = 0;
   let rerender = () => {};
   const useState = (initial) => { const at = cursor++; if (!(at in refs)) refs[at] = typeof initial === 'function' ? initial() : initial; return [refs[at], (next) => { const value = typeof next === 'function' ? next(refs[at]) : next; if (Object.is(value, refs[at])) return; refs[at] = value; rerender(); }]; };
   const useRef = (initial) => { const at = cursor++; if (!(at in refs)) refs[at] = { current: initial }; return refs[at]; };
-  const useEffect = (fn, deps) => { const at = cursor++; const prev = slots[at]; const changed = !prev || !deps || deps.some((d, i) => d !== prev.deps?.[i]); slots[at] = { deps }; if (changed) effects.push(fn); };
+  const useEffect = (fn, deps) => { const at = cursor++; const prev = slots[at]; const changed = !prev || !deps || deps.some((d, i) => d !== prev.deps?.[i]); slots[at] = { deps }; if (!changed) return; const previous = cleanups.get(at); cleanups.delete(at); if (typeof previous === 'function') { try { previous(); } catch (error) { /* 上一次清理失败也要继续跑新的一次 */ } } effects.push({ at, fn }); }; // 依赖变化时先清理旧的 effect，避免监听与定时器越叠越多
   const refsToAttach = [];
   const React = { useState, useRef, useEffect, useLayoutEffect: useEffect, Fragment: 'Fragment', createElement: (type, props, ...children) => { if (props && typeof props.ref === 'object' && props.ref !== null && typeof type === 'string') refsToAttach.push(props.ref); return { type, props: props ?? {}, children: children.flat() }; } };
   let loaded = null;
@@ -202,7 +221,7 @@ function createHarness(options = {}) { // 搭一个最小环境把 Pet 跑起来
     mount(tree, scope);
     const toRun = effects.splice(0); // 本帧要跑的 effect
     refsToAttach.splice(0).forEach((ref) => { ref.current = rootRef.find((entry) => entry.ref === ref)?.node ?? ref.current; }); // 第一次渲染：React 在挂载后立刻回填 ref
-    toRun.forEach((fn) => fn()); // 跑 effect（真实 React 里 ref 是渲染阶段赋的，这里放在 effect 前就够了）
+    toRun.forEach(({ at, fn }) => { const cleanup = fn(); if (typeof cleanup === 'function') cleanups.set(at, cleanup); }); // 跑 effect 并记下它返回的清理函数（真实 React 里 ref 是渲染阶段赋的，这里放在 effect 前就够了）
     refsToAttach.splice(0).forEach((ref) => { ref.current = rootRef.find((entry) => entry.ref === ref)?.node ?? ref.current; }); // 之后的函数组件渲染发生在 effect 之前，所以 effect 结束后再补一次
     return new Promise((resolve) => setTimeout(resolve, 0)); // 让组件排进微任务的收尾动作先跑完（真实浏览器里它们在渲染后立刻执行）
   };
@@ -210,6 +229,12 @@ function createHarness(options = {}) { // 搭一个最小环境把 Pet 跑起来
   render();
   const root = () => scope.children.find((c) => hasClass(c, 'dspet-root')) ?? null;
   const byClass = (cls) => (root()?.descendants() ?? []).filter((n) => hasClass(n, cls));
+  const dispose = () => { // 收尾：执行 effect 清理并掐断沙箱里剩下真实定时器，否则进程会一直挂着不退出
+    for (const cleanup of cleanups.values()) { try { cleanup(); } catch (error) { /* 清理失败不影响退出 */ } } // 逐个执行 effect 清理
+    cleanups.clear(); // 清掉已执行的清理
+    for (const timer of timers.splice(0)) { try { clearTimeout(timer.real); } catch (error) { /* 忽略 */ } } // Node 的 clearTimeout 对 interval 句柄同样有效
+  }; // 结束收尾
+  liveHarnesses.add(dispose); // 交给 afterEach 统一收尾，测试自己不用关心
   return { registry, root, byClass, render, body: () => body, scope: () => scope, globalListeners: () => window.listeners, documentListeners: () => documentListeners, sent: () => sent }; // 暴露断言需要的入口
 }
 

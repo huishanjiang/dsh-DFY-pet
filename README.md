@@ -346,8 +346,10 @@ Console 的 `oc_sk_` 密钥（`Authorization: Bearer ...`），不认 `sk-cp-` �
 | fallback URL | `dsh.deepseek-pet.opencode.usageFallbackUrl` | 首选地址失败时再试一次（例如以防某项网络策略拦住了默认域名） |
 | org id | `dsh.deepseek-pet.opencode.orgId` | 团队工作区 id，作为 `x-opencode-org-id` 发送，用于取回本成员在看板上的额度 |
 
-地址必须是 `http(s)`；早先的 `console.opencode.ai` 域名会自动改写为
-`opencode.ai/console`。
+地址必须是 `https`（只有 `127.0.0.1` / `localhost` 可以用 `http`，方便接本地代理），
+且不能指向内网地址；早先的 `console.opencode.ai` 域名会自动改写为 `opencode.ai/console`。
+非官方、非本机的地址第一次使用时，需要在同一面板里填入 API Key 查询一次完成确认，
+之后才会用已保存的 Key 去请求——避免任何同源页面借这个路由把 Key 发到陌生主机。
 
 ## 右键菜单：用量节奏分析
 

@@ -304,7 +304,7 @@ export function forecastWindow(input) { // 单窗口预估
 /**
  * 做一次完整的节奏分析。
  * @param {object} sessionQuery - DSH 的会话查询服务。
- * @param {{ dir?: string, timeZone?: string, vendor?: string, model?: string, force?: boolean, now?: number }} options - 可选项。
+ * @param {{ dir?: string, timeZone?: string, vendor?: string, model?: string, force?: boolean, now?: number, lastActivity?: Map<string, number> }} options - 可选项，其中 lastActivity 是各会话最近事件时间，用来跳过冷会话。
  * @returns {Promise<object>} - 分析结果。
  */
 export async function analyzeQuota(sessionQuery, options = {}) { // 分析入口
@@ -318,7 +318,7 @@ export async function analyzeQuota(sessionQuery, options = {}) { // 分析入口
   const current = store?.windows ? { windows: store.windows, fetchedAt: store.fetchedAt ?? null, source: store.source ?? null } : null; // 当前读数
   const models = await latestModels(dir); // 最近快照里的模型
   const quota = planQuota(models); // 默认套餐的参考额度
-  const scan = await collectUsageRows(sessionQuery, { now, force: options.force === true, cacheKey: `${timeZone}|${dayKey(now, timeZone)}` }); // 复用会话日志重放
+  const scan = await collectUsageRows(sessionQuery, { now, force: options.force === true, cacheKey: `${timeZone}|${dayKey(now, timeZone)}`, lastActivity: options.lastActivity }); // 复用会话日志重放，冷会话直接跳过
   const rows = scan.rows.map((item) => ({ vendor: item.provider, model: item.model, time: item.time, total: item.total })); // 只保留分析需要的字段
   const vendors = new Map(); // 供应商汇总
   for (const row of rows) { // 逐条累计

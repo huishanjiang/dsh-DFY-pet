@@ -75,7 +75,7 @@ window.__ModuleLoader__.load({
     const MEMORY_MAX_KEY = 40; // 记忆键上限，同一情境只保留最新说法
     const MEMORY_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 九十天不更新的条目自动过期，性格会随时间漂移
     const MEMORY_INJECT_PER_TURN = 12; // 每轮注入的条数：记忆前缀太长会挤掉真正的对话
-    const MEMORY_TAG = /\[memory:(\{[^[\]\n]*\})\]/g; // 模型回复里的记忆标记：单行 JSON，不允许嵌套方括号
+    const MEMORY_MARK_OPEN = '[memory:'; // 记忆标记的固定开头，扫描时只认这一种写法
     const EVENT_REPORT_KEY = 'dsh.deepseek-pet.events.enabled'; // 事件播报开关的本地键（'0' 表示关）
     const EVENT_POLL_MS = 1250; // 轮询会话运行状态的间隔：刻意避开 wave 动画复位定时器的 1120+80=1200，免得两者节拍咬死
     const EVENT_SLEEP_AFTER_MS = 10 * 60_000; // 超过十分钟没有任何会话在跑就当她睡着了
@@ -1109,20 +1109,61 @@ window.__ModuleLoader__.load({
       const base = normalizeMemoryStore(store, now); // 整理旧数据
       return { version: 1, items: base.items.filter((item) => item.key !== memoryKey(key)) }; // 按规范化后的键过滤
     }
+    function findMemoryMarks(text) { // 定位 [memory:{...}] 片段：按引号与花括号配平，正文里带方括号也不会跑偏
+      const OPEN = 123; // 左花括号的码点：这里用码点比较，函数体里就不出现裸花括号字面量，测试的切片器才切得准
+      const CLOSE = 125; // 右花括号的码点
+      const QUOTE = 34; // 双引号的码点
+      const BACKSLASH = 92; // 反斜杠的码点
+      const marks = []; // 命中的片段
+      let cursor = 0; // 当前扫描位置
+      while (cursor < text.length) { // 逐个起点查找
+        const start = text.indexOf(MEMORY_MARK_OPEN, cursor); // 标记开头
+        if (start < 0) break; // 没有更多标记
+        const braceStart = text.indexOf(String.fromCharCode(OPEN), start); // JSON 对象的起点
+        if (braceStart < 0) break; // 没有对象就结束扫描
+        let depth = 0; // 花括号深度
+        let inString = false; // 是否在字符串里
+        let escaped = false; // 上一个字符是否是转义
+        let end = -1; // 对象闭合位置
+        for (let i = braceStart; i < text.length; i += 1) { // 逐字符配平
+          const code = text.charCodeAt(i); // 当前字符码点
+          if (escaped) { escaped = false; continue; } // 转义后的字符直接跳过
+          if (code === BACKSLASH && inString) { escaped = true; continue; } // 字符串里的转义序列
+          if (code === QUOTE) { inString = !inString; continue; } // 进出字符串
+          if (inString) continue; // 字符串里的括号不参与配平
+          if (code === OPEN) { depth += 1; continue; } // 进入一层
+          if (code !== CLOSE) continue; // 只关心括号
+          depth -= 1; // 退出一层
+          if (depth === 0) { end = i; break; } // 回到最外层就是对象结尾
+        } // 结束配平
+        if (end < 0) break; // 对象都没闭合：后面的内容都不当作标记
+        const close = text.indexOf(']', end + 1); // 标记的收尾方括号
+        marks.push({ start, end: close < 0 ? end : close, json: text.slice(braceStart, end + 1), complete: close >= 0 }); // 收尾括号缺失时先删掉半截，别让残骸留在正文里
+        if (close < 0) break; // 没有收尾方括号就结束扫描
+        cursor = close + 1; // 从标记之后继续找
+      } // 结束扫描
+      return marks; // 返回全部命中
+    } // 结束标记定位
     function extractMemory(store, text, now = Date.now()) { // 从模型回复里剥掉记忆标记，并把条目写回存储
       const reply = typeof text === 'string' ? text : ''; // 容忍非字符串
+      const marks = findMemoryMarks(reply); // 先定位全部标记，正文里有方括号也不会漏
       const found = []; // 收集到的记忆
-      const cleaned = reply.replace(MEMORY_TAG, (match, json) => { // 逐处替换标记
+      let dropped = 0; // 写了标记但没解析出来的条数，用于给用户一句提示
+      for (const mark of marks) { // 逐个解析
+        if (mark.complete !== true) { dropped += 1; continue; } // 标记被截断（少了收尾方括号）等于没记上
         try { // 坏 JSON 不能让整句回复失败
-          const parsed = JSON.parse(json); // 标记里是单行 JSON
-          const key = memoryKey(parsed?.key); // 只取 key 与 text 两个字段
+          const parsed = JSON.parse(mark.json); // 标记里是单行 JSON
+          const key = memoryKey(parsed?.key) || 'note'; // 没给合法键就统一落到 note，别把偏好丢掉
           const body = memoryText(parsed?.text); // 正文
-          if (key.length > 0 && body.length > 0) found.push({ key, text: body, updatedAt: now }); // 只有合法条目才收
-        } catch (error) { /* 解析失败就当没有这条记忆 */ }
-        return ''; // 正文里永远不显示标记
-      }).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').replace(/\n{2,}/, '\n').trim(); // 标记占了一整行，留下的空行收回一个换行
+          if (body.length > 0) found.push({ key, text: body, updatedAt: now }); // 有正文才算一条记忆
+          else dropped += 1; // 只有键没有正文，等于没记住
+        } catch (error) { dropped += 1; } // 解析失败只做提示，标记照样删掉
+      } // 结束解析
+      let cleaned = reply; // 从原文里逐段删掉标记
+      for (let i = marks.length - 1; i >= 0; i -= 1) cleaned = cleaned.slice(0, marks[i].start) + cleaned.slice(marks[i].end + 1); // 从后往前删，前面的下标不会失效
+      cleaned = cleaned.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').replace(/\n{2,}/, '\n').trim(); // 标记占了一整行，留下的空行收回一个换行
       const merged = mergeMemory(store, found, now); // 合并进记忆
-      return { text: cleaned, keys: found, store: merged.store, changed: merged.changed }; // 剥干净的正文与新存储
+      return { text: cleaned, keys: found, dropped, store: merged.store, changed: merged.changed }; // 剥干净的正文、新存储与丢弃条数
     }
     function memoryItemsFor(store, now = Date.now(), pinnedOnly = false) { // 取要注入的条目：默认按最近更新；pinnedOnly 时先放必记条目，剩余名额再补最近的
       const all = normalizeMemoryStore(store, now).items; // 整理后的全部条目
@@ -1145,16 +1186,17 @@ window.__ModuleLoader__.load({
       return /[\u3400-\u9fff\uf900-\ufaff]/.test(typeof text === 'string' ? text : ''); // 只按字符范围判断
     }
     const INTENT_KEYS = ['salutation', 'reply-style', 'tone', 'habits', 'topics', 'language']; // 语义解析允许的键：称呼、回答风格、语气、习惯、话题、语言
+    const INTENT_KEY_LABELS = { salutation: '称呼', 'reply-style': '回答风格', tone: '语气', habits: '习惯', topics: '偏好话题', language: '语言' }; // 每个键的中文说明，拼提示词与校验共用一份
     function buildIntentPrompt(utterance) { // 构造语义解析请求：让另一个实例只做「理解这句话」这件事
       return [
         '你是语义解析器，只做一件事：理解用户这句话里有没有值得长期记住的偏好。不要寒暄，不要说别的。',
         '严格只输出一行 JSON：{"remember":true|false,"key":"英文短键","text":"偏好原文"}',
         '判断标准：用户可以要求你记住某件事（以后叫我 X、以后回答简短点），也可以顺带说出一个稳定偏好（我偏好用中文回答）。',
         '「remember」为 false 时 key 与 text 都留空；不要把一次性的请求、问题、闲聊当成偏好。',
-        '可用键：salutation（称呼）、reply-style（回答风格）、tone（语气）、habits（习惯）、topics（偏好话题）、language（语言）。',
+        `可用键：${INTENT_KEYS.map((key) => `${key}（${INTENT_KEY_LABELS[key]}）`).join('、')}。`, // 与校验同一份清单，改键不会再漏改提示词
         `用户这句话：${utterance}`,
       ].join('\n'); // 换行拼接
-    }
+    } // 结束提示词构造
     function parseIntent(text) { // 从解析器的输出里取出 JSON；失败返回 null
       const raw = typeof text === 'string' ? text.trim() : ''; // 容忍非字符串
       if (raw.length === 0) return null; // 空输出就当没解析出来
@@ -1163,9 +1205,10 @@ window.__ModuleLoader__.load({
       try { // 解析失败不能让整轮失败
         const parsed = JSON.parse(match[0]); // 拿到结构
         if (parsed?.remember !== true) return { remember: false }; // 明确说没偏好
-        const key = memoryKey(parsed.key); // 键必须规范化，非法就是空串
+        const rawKey = memoryKey(parsed.key); // 键必须规范化，中文或符号会被清空
         const text = memoryText(parsed.text); // 正文同理
-        if (key.length === 0 || text.length === 0) return null; // 结构不完整当作没解析成功
+        if (text.length === 0) return null; // 只有正文是硬要求：没有正文就等于没解析出偏好
+        const key = rawKey.length > 0 && INTENT_KEYS.includes(rawKey) ? rawKey : 'note'; // 键为空或不在清单里统一落到 note，别把 remember:true 整个丢掉
         return { remember: true, key, text }; // 解析成功
       } catch (error) { return null; } // 坏 JSON 当作没解析成功
     }
@@ -1238,16 +1281,29 @@ window.__ModuleLoader__.load({
     } // 结束摘要拼装
 
     // 以下事件逻辑保持为纯函数，方便在 Node 里直接抽取运行，不需要启动浏览器。
-    function readDshPhase(scope) { // 读主界面「现在有没有任务在跑」，只看 DSH 真实渲染出来的 DOM 标记
+    function readDshPhase(scope, serviceRunning = false) { // 读主界面「现在有没有任务在跑」：会话服务为准，DOM 标记兜底
       if (!scope || typeof scope.querySelector !== 'function') return { online: false, running: false, failed: false }; // 还没挂载，当作没数据
-      // DSH 没有暴露运行时状态对象，只能靠它渲染出来的属性判断：
-      // data-chat-running 是 ChatView 在生成中渲染的全局标记（源码里 <div className={css.running} data-chat-running>）。
-      const running = scope.querySelector('[data-chat-running]') !== null; // 生成中的权威信号
+      // 会话在别的面板或后台跑时，当前视图里根本没有 data-chat-running，所以先问会话服务的快照；
+      // DOM 标记只用来补「服务还不可用」的旧宿主，以及当前视图的失败态。
+      const domRunning = scope.querySelector('[data-chat-running]') !== null; // 当前视图里正在生成
+      const running = domRunning || serviceRunning === true; // 任一路信号为真就算在跑
       // 失败回合会渲染 turnErrorMessage / turnErrorCode，命中任一即认为这一轮出过错。
       const failed = scope.querySelector('[class*="turnErrorMessage"], [class*="turnErrorCode"]') !== null; // 聊天回合失败标记
       // 不能把「没找到标记」当成离线：空闲时本来就没有这些属性，否则永远判不出「跑完了」。
       return { online: true, running, failed }; // 容器在就算在线
     } // 结束相位读取
+
+    function anySessionRunning(ctx) { // 从 DSH 的会话列表快照读「有没有会话在跑」，覆盖后台与其他面板
+      try { // 宿主没有会话服务或结构变化时都不能影响桌宠
+        const byId = ctx.sessions?.list?.getSnapshot?.()?.byId ?? {}; // 会话 id 到摘要
+        for (const id of Object.keys(byId)) { // 逐个会话检查
+          if (byId[id]?.running === true) return true; // 任意一个在跑就算运行中
+        } // 结束遍历
+        return false; // 都不在跑
+      } catch (error) { // 服务缺失或快照结构不符
+        return false; // 退回只看 DOM 标记
+      } // 结束异常
+    } // 结束会话运行探测
 
     function diffDshPhase(prev, next, runningFailed = false) { // 把两次读数压成一次事件，null 表示不用播
       if (!next.online) return null; // 没读到会话节点就不判断
@@ -1709,19 +1765,6 @@ window.__ModuleLoader__.load({
         // 把文档相对路由换算成浏览器地址：默认保持文档相对写法（与 DSH 自身接口一致）；
         // 桌面端页面跑在 dsh-app:// 自定义协议下，文档相对地址会解析成 /web/api/... 而 404，
         // 因此只要能拿到 http(s) 同源地址就用绝对地址；拿不到才退回 DSH 的文档相对约定。
-        const routeUrl = (path) => { // 生成一次请求地址
-          const clean = path.replace(/^\/+/, ''); // 去掉可能的前导斜杠，统一后面拼接
-          const candidates = [globalThis.location?.origin, typeof document === 'object' && document !== null ? document.baseURI : null]; // 依次尝试页面来源与文档基准
-          for (const candidate of candidates) { // 逐个检查可用来源
-            if (typeof candidate !== 'string' || candidate.length === 0) continue; // 跳过空值
-            let origin = ''; // 解析出的来源
-            try { origin = new URL(candidate).origin; } catch (error) { continue; } // 解析失败换下一个
-            if (origin === 'null' || !/^https?:\/\//i.test(origin)) continue; // 自定义协议没有可直连的 /api
-            return `${origin}/${clean}`; // 同源绝对地址，保证 pathname 与注册路径完全一致
-          } // 结束来源遍历
-          return path; // 非 http(s) 页面只能交给宿主按文档相对转运
-        }; // 结束地址生成
-
         ctx.effect(
           () => ctx.locale.register(NS, 'en', DICTS.en),
           'deepseek-pet: en dictionary',
@@ -1950,9 +1993,9 @@ window.__ModuleLoader__.load({
           const loadHistory = async () => { // 加载历史
             setHistoryBusy(true); setHistoryError(''); // 进入加载
             try { // 捕获失败
-              const response = await fetch(routeUrl(`${OPENCODE_ROUTE}/history?limit=20`), { headers: { accept: 'application/json' } }); // 请求历史
+              const response = await fetch(hostRoute(`${OPENCODE_ROUTE}/history?limit=20`), { headers: { accept: 'application/json' } }); // 请求历史
               const payload = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` })); // 解析响应
-              if (!response.ok || !payload.ok) throw new Error(payload.error || `HTTP ${response.status}（请求地址 ${response.url || routeUrl(`${OPENCODE_ROUTE}/history?limit=20`)}）`); // 检查状态并带上实际地址便于排查
+              if (!response.ok || !payload.ok) throw new Error(payload.error || `HTTP ${response.status}（请求地址 ${response.url || hostRoute(`${OPENCODE_ROUTE}/history?limit=20`)}）`); // 检查状态并带上实际地址便于排查
               setHistory(payload.checks ?? []); setHasKey(payload.hasKey === true); props.onHistoryViewed(); // 保存并清除标记
             } catch (cause) { // 加载失败
               setHistoryError(cause instanceof Error ? cause.message : String(cause)); // 显示错误
@@ -1963,9 +2006,9 @@ window.__ModuleLoader__.load({
 
           const loadStatus = async () => { // 读取最近状态
             try { // 捕获失败
-              const response = await fetch(routeUrl(`${OPENCODE_ROUTE}/status`), { headers: { accept: 'application/json' } }); // 请求状态
+              const response = await fetch(hostRoute(`${OPENCODE_ROUTE}/status`), { headers: { accept: 'application/json' } }); // 请求状态
               const payload = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` })); // 解析响应
-              if (!response.ok || !payload.ok) throw new Error(payload.error || `HTTP ${response.status}（请求地址 ${response.url || routeUrl(`${OPENCODE_ROUTE}/status`)}）`); // 检查状态并带上实际地址便于排查
+              if (!response.ok || !payload.ok) throw new Error(payload.error || `HTTP ${response.status}（请求地址 ${response.url || hostRoute(`${OPENCODE_ROUTE}/status`)}）`); // 检查状态并带上实际地址便于排查
               if (payload.status) { setCurrent(payload.status); setHasKey(payload.hasKey === true); } // 保存状态
             } catch (cause) { // 状态读取失败
               setError((previous) => previous.length > 0 ? previous : (cause instanceof Error ? cause.message : String(cause))); // 不覆盖检查错误
@@ -2668,20 +2711,21 @@ window.__ModuleLoader__.load({
           const dshActivity = () => { // 读主界面是否有人正在用 DSH，返回理由字符串（空串表示空闲）
             if (typeof document === 'undefined') return 'background'; // 没有 DOM 就当在后台
             if (document.visibilityState === 'hidden') return 'hidden'; // 页面在后台
+            if (anySessionRunning(ctx)) return 'running'; // 会话服务是最稳的信号：其他面板或后台跑起来也算忙，不依赖 DOM 标记
             const dash = document.querySelector('.dspet-root')?.parentElement; // 桌宠的挂载容器，也就是整个主界面
             if (!dash) return ''; // 还没挂载好就不判
             if (dash.querySelector('[aria-busy="true"]')) return 'busy'; // 有元素正在忙碌（发送中、加载中）
             if (dash.querySelector('textarea:focus')) return 'typing'; // 正在输入
-            if (dash.querySelector('[data-chat-running]')) return 'running'; // ChatView 在生成中渲染的全局标记
+            if (dash.querySelector('[data-chat-running]')) return 'running'; // 会话服务读不到时的兜底：ChatView 的全局标记
             if (dash.querySelector('[class*="runningWhale"], [class*="running-whale"]')) return 'thinking'; // 对话区显示思考中动画
             return ''; // 都没命中就是空闲
           }; // 结束活动检测
 
           const runOpenCodeCheck = async (apiKey, silent = false) => { // 调用 Host 检查路由
             const trimmed = typeof apiKey === 'string' ? apiKey.trim() : ''; // 统一 Key 输入
-            const response = await fetch(routeUrl(`${OPENCODE_ROUTE}/check`), { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(trimmed.length > 0 ? { apiKey: trimmed } : {}) }); // 发起检查
+            const response = await fetch(hostRoute(`${OPENCODE_ROUTE}/check`), { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(trimmed.length > 0 ? { apiKey: trimmed } : {}) }); // 发起检查
             const payload = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` })); // 解析响应
-            if (!response.ok || !payload.ok) throw new Error(payload.error || `HTTP ${response.status}（请求地址 ${response.url || routeUrl(`${OPENCODE_ROUTE}/check`)}）`); // 检查状态并带上实际地址便于排查
+            if (!response.ok || !payload.ok) throw new Error(payload.error || `HTTP ${response.status}（请求地址 ${response.url || hostRoute(`${OPENCODE_ROUTE}/check`)}）`); // 检查状态并带上实际地址便于排查
             if (!silent) notifyOpenCode(payload); // 后台检查才弹气泡
             return payload; // 返回结果给面板
           }; // 结束检查调用
@@ -2695,9 +2739,9 @@ window.__ModuleLoader__.load({
             if (typeof options.usageUrl === 'string' && options.usageUrl.trim().length > 0) body.usageUrl = options.usageUrl.trim(); // 自定义来源
             if (typeof options.fallbackUrl === 'string' && options.fallbackUrl.trim().length > 0) body.fallbackUrl = options.fallbackUrl.trim(); // 备用来源
             if (typeof options.orgId === 'string' && options.orgId.trim().length > 0) body.orgId = options.orgId.trim(); // 团队工作区 id
-            const response = await fetch(routeUrl(`${OPENCODE_ROUTE}/usage`), { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout ? AbortSignal.timeout(30000) : undefined }); // 发起额度查询
+            const response = await fetch(hostRoute(`${OPENCODE_ROUTE}/usage`), { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout ? AbortSignal.timeout(30000) : undefined }); // 发起额度查询
             const payload = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` })); // 解析响应
-            if (!response.ok || !payload.ok) throw new Error(payload.error || `HTTP ${response.status}（请求地址 ${response.url || routeUrl(`${OPENCODE_ROUTE}/usage`)}）`); // 检查状态并带上实际地址便于排查
+            if (!response.ok || !payload.ok) throw new Error(payload.error || `HTTP ${response.status}（请求地址 ${response.url || hostRoute(`${OPENCODE_ROUTE}/usage`)}）`); // 检查状态并带上实际地址便于排查
             return payload; // 返回给面板
           }; // 结束额度调用
 
@@ -2724,15 +2768,18 @@ window.__ModuleLoader__.load({
             } catch (cause) { // 回复失败
               throw cause instanceof Error ? cause : new Error(String(cause)); // 归一成 Error 交给面板显示
             } // 结束回复
-            const parsed = remembering ? extractMemory(readMemory(), raw) : { text: raw, keys: [], changed: false }; // 剥掉标记；没带记忆的旧会话里出现的标记也只当正文处理
+            const parsed = remembering ? extractMemory(readMemory(), raw) : { text: raw, keys: [], dropped: 0, changed: false }; // 剥掉标记；没带记忆的旧会话里出现的标记也只当正文处理
             const semantic = intent !== null && intent.remember === true ? { key: intent.key, text: intent.text, updatedAt: Date.now() } : null; // 模型从语义上认定的偏好
             const fromReply = parsed.keys.length > 0; // 主回复自己写了标记：以它为准
             let reply = parsed.text; // 剥干净的正文
+            let hinted = false; // 本次是否已经给过关于「记没记住」的说明
             if (remembering && parsed.keys.length > 0 && parsed.text.trim().length === 0) { // 整句只剩标记
               reply = translate('memOnlyTag'); // 别让气泡变成空白
+              hinted = true; // 已经说明了，不再追加别的提示
             } else if (remembering && parsed.keys.length > 0) { // 有值得说的记忆变化
               writeMemory(parsed.store); // 先落盘，气泡只是提示
               reply += '\n\n' + translate(parsed.changed ? 'memRemembered' : 'memKnown'); // 告诉她这句是回应而不是本轮的正文
+              hinted = true; // 已经有记忆相关的说明
               if (parsed.changed) showBubble(parsed.keys.length > 1 ? 'memSavedMany' : 'memSaved', 2400); // 真的记下新东西才冒泡，重复确认不打扰
             } // 结束记忆处理
             if (remembering && !fromReply && askedToRemember) { // 主回复没写标记：用语义解析的结果兜底，而不是只认固定句式
@@ -2741,19 +2788,26 @@ window.__ModuleLoader__.load({
                 writeMemory(merged.store); // 落盘
                 if (merged.changed) showBubble('memSaved', 2400); // 真记下新东西才冒泡
                 reply += '\n\n' + translate('memSavedByApp'); // 如实告诉她：这句系统替她记下了
+                hinted = true; // 已经说明过记忆去向
               } else if (intent === null) { // 语义解析没拿到结果：退回只认称呼的兜底
                 const salvaged = memoryFromUtterance(text); // 用户这句原话就是唯一依据
                 if (salvaged !== null) { // 原话能用
                   writeMemory({ items: [...readMemory().items, salvaged] }); // 直接写进记忆
                   reply += '\n\n' + translate('memSavedByApp'); // 如实说明
+                  hinted = true; // 已经说明过记忆去向
                   showBubble('memSaved', 2400); // 冒一句「记住啦」
                 } else { // 也没有能提取的
                   reply += '\n\n' + translate('memMissed'); // 提示手动补
+                  hinted = true; // 已经给出「没记住」的提示
                 } // 结束称呼兜底
               } else { // 语义解析明确判断这句话没有偏好
                 reply += '\n\n' + translate('memNothing'); // 如实说没找到可记的，不假装记住
+                hinted = true; // 已经给出说明
               } // 结束语义分支
             } // 结束漏记处理
+            if (remembering && !hinted && parsed.dropped > 0) { // 模型写了标记但没解析出来：明确说这次没记下
+              reply += '\n\n' + translate('memMissed'); // 别让用户以为已经记住
+            } // 结束丢弃提示
             const answer = { id: 'reply-' + (chatSeq.current += 1), role: 'pet', text: reply }; // 宠物回复条目
             chatMessagesRef.current = [...chatMessagesRef.current, answer]; // 镜像同步追加
             setChatMessages(chatMessagesRef.current); // 渲染新回复
@@ -3119,7 +3173,7 @@ window.__ModuleLoader__.load({
             }; // 结束诊断入口
             try {
               window.__dshPetDiag = () => ({
-                version: '2.13.8', // 与 package.json 对齐；在桌面控制台执行 __dshPetDiag() 核对这一位，确认浏览器载入的就是最新 bundle
+                version: '2.14.0', // 与 package.json 对齐；在桌面控制台执行 __dshPetDiag() 核对这一位，确认浏览器载入的就是最新 bundle
                 online: phaseRef.current.online, // 是否认为页面已就绪
                 running: phaseRef.current.running, // 上次读到的运行状态
                 failed: phaseRef.current.failed, // 上次读到的失败状态
@@ -3132,6 +3186,10 @@ window.__ModuleLoader__.load({
             let cancelled = false; // 卸载或开关变化后不再播
             let timer = null; // 轮询句柄
             const merger = createEventState(); // 冷却与合并状态，只在本次挂载内有效
+            let offSessionError = null; // 会话出错事件的退订句柄
+            try { // 后台回合的失败标记渲染不在当前视图里，只能靠 Host 推的错误事件补上
+              if (typeof ctx.remote?.$on === 'function') offSessionError = ctx.remote.$on('api-session/error', () => { sawFailureRef.current = true; }); // 记下本轮出过错，结束时说成「出错了」
+            } catch (error) { offSessionError = null; } // 旧宿主没有这个通道就只靠 DOM 判断
             let pending = null; // 页面在后台时发生、还没来得及说出口的事件：{ kind, count, at }
             const say = (kind, count) => { // 把一次事件播成动画加气泡；声明早于 showBubble，但只在轮询回调里调用，不会碰到暂时性死区
               const now = Date.now(); // 当前时刻
@@ -3174,7 +3232,7 @@ window.__ModuleLoader__.load({
               const now = Date.now(); // 当前时刻
               // 直接扫整个文档：会话可能渲染在任意面板或工作区里，只盯着桌宠的父节点会漏掉
               const scope = typeof document.querySelector === 'function' ? document : null; // document 本身就是可查询的根
-              const next = readDshPhase(scope); // 本次读数
+              const next = readDshPhase(scope, anySessionRunning(ctx)); // 本次读数：会话服务优先，DOM 兜底
               const event = diffDshPhase(phaseRef.current, next, sawFailureRef.current); // 与上次比出的边沿，带上本轮是否出过错
               if (next.running) { if (next.failed) sawFailureRef.current = true; } else sawFailureRef.current = false; // 跑的过程中记下出错，结束时据此判成败
               phaseRef.current = next; // 记住本次读数
@@ -3207,7 +3265,7 @@ window.__ModuleLoader__.load({
             timer = setTimeout(tick, EVENT_POLL_MS); // 挂载后稍等一拍再开始，避免首帧读不到容器
             const onVisible = () => { if (document.visibilityState === 'visible') flushPending(Date.now()); }; // 切回前台立刻补说，不等下一拍轮询
             document.addEventListener?.('visibilitychange', onVisible); // 监听可见性变化；老宿主没有该方法就跳过
-            return () => { cancelled = true; if (timer !== null) clearTimeout(timer); document.removeEventListener?.('visibilitychange', onVisible); }; // 卸载时停掉并解绑
+            return () => { cancelled = true; if (timer !== null) clearTimeout(timer); document.removeEventListener?.('visibilitychange', onVisible); if (typeof offSessionError === 'function') { try { offSessionError(); } catch (error) { /* 退订失败不影响卸载 */ } } }; // 卸载时停掉、解绑并退订错误事件
           }, [eventReport]); // 只依赖开关，重渲染不重建轮询
 
           React.useEffect(() => { // 空闲播报：隔一会儿看看有没有人用 DSH，没有就冒一句用量小结
@@ -3249,9 +3307,12 @@ window.__ModuleLoader__.load({
 
           React.useEffect(() => { // 定时自动检查
             if (autoHours <= 0) return undefined; // 关闭定时
+            let inFlight = false; // 上一轮还没回来就不再叠请求：Host 侧虽然是串行队列，多打几次也没意义
             const timer = setInterval(() => { // 固定间隔
               if (document.visibilityState !== 'visible') return; // 页面不可见时跳过
-              runCheckRef.current('').catch((cause) => showBubbleText(`${t('ocError')}：${cause instanceof Error ? cause.message : String(cause)}`, 4200)); // 失败气泡
+              if (inFlight) return; // 上一轮仍在进行中
+              inFlight = true; // 标记本轮已发出
+              runCheckRef.current('').catch((cause) => showBubbleText(`${t('ocError')}：${cause instanceof Error ? cause.message : String(cause)}`, 4200)).finally(() => { inFlight = false; }); // 失败气泡，结束后放开标记
             }, autoHours * 60 * 60 * 1000); // 小时换算毫秒
             return () => clearInterval(timer); // 清理定时器
           }, [autoHours]); // 频率变化时重设

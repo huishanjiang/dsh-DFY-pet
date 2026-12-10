@@ -4,11 +4,19 @@ import os from 'node:os'; // 用户主目录
 
 export const MODELS_URL = 'https://opencode.ai/zen/go/v1/models'; // OpenCode Go 实时模型端点
 export const USAGE_URL = 'https://opencode.ai/zen/go/v1/usage'; // OpenCode Go 剩余额度端点，与桌面版同源
-export const CONSOLE_ORIGIN = 'https://opencode.ai/console'; // Console 站点根地址，用于替换接口来源与拼接用量页
 export const DOCS_URL = 'https://opencode.ai/docs/go/'; // 定价与月度配额文档
 export const SNAPSHOT_VERSION = 1; // 快照格式版本
 export const MAX_SNAPSHOTS = 50; // 本地最多保留的检查次数
 export const KEY_REF = 'OPENCODE_GO_API_KEY'; // 凭据引用名
+
+/** 用户填写接口地址时不合法或不被允许：调用方据此回 400，而不是当成上游故障。 */
+export class UsageInputError extends Error { // 参数类错误带上类型，避免靠中文文案判断状态码
+  constructor(message) { // 只接受一句可直接展示给用户的原因
+    super(message); // 交给 Error 保存消息
+    this.name = 'UsageInputError'; // 便于日志里一眼认出这是入参问题
+  } // 结束构造
+} // 结束错误类型
+
 export const DEFAULT_PLANS = [ // 文档中的三档套餐
   { key: 'go', label: 'Go' }, // 基础套餐
   { key: 'goPlus', label: 'Go Plus' }, // 更高额度套餐
@@ -16,10 +24,10 @@ export const DEFAULT_PLANS = [ // 文档中的三档套餐
 ]; // 结束套餐定义
 
 export function snapshotDir() { // 返回快照目录
-  const home = process.env.DSH_HOME && process.env.DSH_HOME.trim().length > 0 // 优先使用 DSH_HOME
-    ? process.env.DSH_HOME.trim() // 使用配置的主目录
-    : path.join(os.homedir(), '.dsh'); // 回退到 ~/.dsh
-  return path.join(home, 'opencode-go-models-snapshots'); // 需求指定的目录名
+  const configured = process.env.DSH_HOME && process.env.DSH_HOME.trim().length > 0 ? process.env.DSH_HOME.trim() : ''; // 优先使用 DSH_HOME
+  // 相对路径会随进程工作目录指到别处，写出来的快照下次就找不到了，因此只接受绝对路径
+  const home = configured.length > 0 && path.isAbsolute(configured) ? configured : path.join(os.homedir(), '.dsh'); // 回退到 ~/.dsh
+  return path.join(path.resolve(home), 'opencode-go-models-snapshots'); // 统一成绝对路径后再拼目录名
 } // 结束目录解析
 
 function combineSignals(signals) { // 合并多个 AbortSignal
@@ -53,11 +61,15 @@ export async function fetchWithRetry(url, options = {}, policy = {}) { // 带超
         return response; // 直接返回响应
       } // 结束状态判断
     } catch (error) { // 网络或超时错误
-      lastError = error; // 记录错误
+      if (options.signal?.aborted === true) throw error; // 调用方已经取消（页面关闭、请求中断）：立即停手，不要再等退避重试
+      lastError = error; // 内建超时与网络抖动仍可重试
     } finally { // 清理定时器
       clearTimeout(timer); // 清除超时
     } // 结束清理
-    if (attempt < retries) await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1))); // 退避后重试
+    if (attempt < retries) { // 还有重试机会
+      await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1))); // 退避后重试
+      if (options.signal?.aborted === true) throw lastError ?? new Error('请求已取消'); // 退避期间被取消也不再发下一次
+    } // 结束重试等待
   } // 结束重试循环
   throw lastError ?? new Error('请求失败'); // 抛出最后一次错误
 } // 结束 fetchWithRetry
@@ -214,7 +226,8 @@ export async function fetchPricingDocs(signal) { // 抓取并解析定价文档
 
 export function mergeModelData(apiModels, docs, previousModels = []) { // 合并 API 与文档数据
   const docPlans = docs?.plans ?? []; // 文档套餐
-  const plansForMerge = docPlans.length > 0 ? docPlans : DEFAULT_PLANS.map((plan) => ({ ...plan, rows: [], requests: [] })); // 文档失败时仍保留三档
+  // 始终按三档套餐遍历：文档只解析出一两档时，其余档位也要有键，否则配额对象会缺字段、界面读到 undefined
+  const plansForMerge = DEFAULT_PLANS.map((plan) => docPlans.find((candidate) => candidate.key === plan.key) ?? { ...plan, rows: [], requests: [] }); // 文档失败或缺档时仍保留三档
   const docRows = new Map(); // 归一化名称到文档行
   for (const plan of docPlans) { // 遍历文档套餐
     for (const row of plan.rows) { // 遍历行
@@ -351,7 +364,8 @@ export async function pruneSnapshots(dir = snapshotDir(), keep = MAX_SNAPSHOTS) 
 export async function writeSnapshot(snapshot, dir = snapshotDir()) { // 原子写入快照
   await fs.mkdir(dir, { recursive: true, mode: 0o700 }); // 创建目录
   const stamp = snapshot.checkedAt.replace(/[:.]/g, '-'); // 文件名安全时间戳
-  const file = `snapshot-${stamp}.json`; // 目标文件名
+  const unique = Math.random().toString(36).slice(2, 8); // 同一毫秒内的两次检查也要落到不同文件，否则 rename 会静默覆盖
+  const file = `snapshot-${stamp}-${unique}.json`; // 目标文件名：时间戳前缀保证排序仍然按时间倒序
   const temp = path.join(dir, `.${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`); // 临时文件
   try { // 写入临时文件
     await fs.writeFile(temp, JSON.stringify(snapshot, null, 2), { mode: 0o600 }); // 写入内容
@@ -418,10 +432,13 @@ export const USAGE_WINDOWS = [ // 服务端返回的三个额度窗口，顺序�
   { key: 'weekly', labelKey: 'ocWindowWeekly' }, // 每周窗口
   { key: 'monthly', labelKey: 'ocWindowMonthly' }, // 每月窗口
 ]; // 结束窗口定义
-const MAX_CONSOLE_ORIGIN = 'https://console.opencode.ai'; // 旧版 Console 域名，需要改写到 opencode.ai 才能取到用量
+const LEGACY_CONSOLE_ORIGIN = 'https://console.opencode.ai'; // 旧版 Console 域名，访问时会 301，统一改写成主站
+const OFFICIAL_CONSOLE_PAGE_URL = 'https://opencode.ai/console'; // 默认打开的用量页，与官方 Console 一致
 const USAGE_TIMEOUT_MS = 15000; // 用量接口超时，超时后仍要报出余额为空而不是整块失败
 export const MAX_USAGE_HISTORY = 2000; // 额度读数最多保留的条数，按 5 小时内多次刷新估算足够覆盖一个月
 const USAGE_HISTORY_MIN_GAP_MS = 60_000; // 两次读数间隔不足一分钟就不再记录，避免密集刷新把历史撑满
+const APPROVED_ORIGINS_FILE = 'approved-usage-origins.json'; // 用户确认过可以携带已保存 Key 的自定义来源
+const MAX_APPROVED_ORIGINS = 20; // 确认过的来源只留最近这些条，避免文件无限长大
 
 function clampPercent(value) { // 把百分比收敛到 0-100
   const number = numberOrNull(value); // 只接受有限数字
@@ -466,6 +483,30 @@ export async function fetchUsage(apiKey, signal, options = {}) { // 读取 OpenC
   return parsed; // 返回解析结果
 } // 结束用量抓取
 
+function hostOf(value) { // 取出主机名并去掉 IPv6 的方括号
+  const host = String(value ?? '').trim().toLowerCase(); // 统一大小写与空白
+  return host.replace(/^\[|\]$/g, ''); // URL 会把 IPv6 主机名包在方括号里
+} // 结束主机名提取
+
+function isLoopbackHost(value) { // 本机地址：允许用 http 走本地代理
+  const host = hostOf(value); // 统一格式
+  if (host === 'localhost' || host === '::1') return true; // 常见本机名与 IPv6
+  return /^127\./.test(host); // 整个 127.0.0.0/8 都算本机
+} // 结束本机判断
+
+function isPrivateHost(value) { // 内网地址：自定义来源不该指向这里，否则等于让 Host 去探内网
+  const host = hostOf(value); // 统一格式
+  if (/^(10\.|192\.168\.|169\.254\.|0\.)/.test(host)) return true; // 私有网段与链路本地、保留网段
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true; // 172.16.0.0/12
+  if (host === '::' || /^f[cd]/.test(host)) return true; // IPv6 未指定与唯一本地地址
+  return /^fe[89ab]/.test(host); // IPv6 链路本地
+} // 结束内网判断
+
+function isOfficialHost(value) { // opencode.ai 及其子域：官方来源不需要额外确认
+  const host = hostOf(value); // 统一格式
+  return host === 'opencode.ai' || host.endsWith('.opencode.ai'); // 只认这一棵域
+} // 结束官方域判断
+
 export function normalizeWebOrigin(raw) { // 校验并规范化用户填写的接口地址
   const text = typeof raw === 'string' ? raw.trim() : ''; // 统一成字符串
   if (text.length === 0) return null; // 空值表示未填写
@@ -473,16 +514,61 @@ export function normalizeWebOrigin(raw) { // 校验并规范化用户填写的�
   try { // 解析 URL
     parsed = new URL(text); // 构造 URL
   } catch (error) { // 非法地址
-    throw new Error('接口地址不是合法的 URL'); // 明确错误
+    throw new UsageInputError('接口地址不是合法的 URL'); // 明确错误
   } // 结束解析
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new Error('接口地址必须是 http 或 https'); // 只接受网页协议
-  if (parsed.username.length > 0 || parsed.password.length > 0) throw new Error('接口地址不能包含账号密码'); // 拒绝把凭据塞进地址
-  return parsed.origin.replace(/^https:\/\/console\.opencode\.ai$/, MAX_CONSOLE_ORIGIN); // 旧域名统一改写到主站
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new UsageInputError('接口地址必须是 http 或 https'); // 只接受网页协议
+  if (parsed.username.length > 0 || parsed.password.length > 0) throw new UsageInputError('接口地址不能包含账号密码'); // 拒绝把凭据塞进地址
+  if (parsed.protocol === 'http:' && !isLoopbackHost(parsed.hostname)) throw new UsageInputError('远程用量来源必须用 https，只有本机地址可以用 http'); // 明文传输会把 Key 暴露在链路上
+  if (!isLoopbackHost(parsed.hostname) && isPrivateHost(parsed.hostname)) throw new UsageInputError('用量来源不能指向内网地址'); // 挡住让 Host 代打内网的入口
+  return parsed.origin === LEGACY_CONSOLE_ORIGIN ? 'https://opencode.ai' : parsed.origin; // 旧域名统一改写到主站
 } // 结束地址规范化
 
 export function usagePageUrl(origin) { // 拼接 Console 用量页
-  return `${origin ?? MAX_CONSOLE_ORIGIN}/console`; // 没有自定义地址时指向默认 Console
+  return origin === null || origin === undefined ? OFFICIAL_CONSOLE_PAGE_URL : `${origin}/console`; // 没有自定义地址时指向默认 Console
 } // 结束用量页地址
+
+function approvedOriginsPath(dir) { // 已确认来源清单的路径
+  return path.join(dir, APPROVED_ORIGINS_FILE); // 与额度缓存同目录，便于一起清理
+} // 结束路径解析
+
+export async function readApprovedOrigins(dir = snapshotDir()) { // 读取用户确认过的自定义来源
+  try { // 文件缺失或损坏都按空清单处理
+    const parsed = JSON.parse(await fs.readFile(approvedOriginsPath(dir), 'utf8')); // 读出 JSON
+    const list = Array.isArray(parsed?.origins) ? parsed.origins : []; // 只认 origins 数组
+    return list.filter((item) => typeof item === 'string' && item.length > 0); // 过滤脏数据
+  } catch (error) { // 没有这个文件就是还没确认过任何来源
+    return []; // 空清单
+  } // 结束容错
+} // 结束读取
+
+export async function approveUsageOrigin(origin, dir = snapshotDir()) { // 记下用户用自己填的 Key 确认过的来源
+  if (typeof origin !== 'string' || origin.length === 0) return; // 空值不记录
+  const existing = await readApprovedOrigins(dir); // 先读旧清单
+  const next = [origin, ...existing.filter((item) => item !== origin)].slice(0, MAX_APPROVED_ORIGINS); // 新确认的排前面并限长
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 }); // 保证目录存在且仅本人可读
+  const target = approvedOriginsPath(dir); // 目标文件
+  const temp = path.join(dir, `.${APPROVED_ORIGINS_FILE}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`); // 临时文件，避免写一半
+  try { // 原子写入
+    await fs.writeFile(temp, JSON.stringify({ origins: next }), { mode: 0o600 }); // 只存 origin，不含任何密钥
+    await fs.rename(temp, target); // 同目录原子替换
+  } catch (error) { // 写入失败
+    await fs.rm(temp, { force: true }); // 清理临时文件
+    throw error; // 交给调用方决定是否忽略
+  } // 结束异常
+} // 结束确认记录
+
+async function assertOriginAllowed(origin, options) { // 决定这次能不能把已保存的 Key 发到该来源
+  if (origin === null || origin === undefined) return; // 未填写即官方地址，天然可信
+  const { hostname } = new URL(origin); // 取出主机名
+  if (isOfficialHost(hostname) || isLoopbackHost(hostname)) return; // 官方域与本机代理直接放行
+  const approved = await readApprovedOrigins(options.dir); // 用户确认过的来源
+  if (approved.includes(origin)) return; // 确认过就放行
+  if (options.explicitKey === true) { // 同一次请求里用户自己填了 Key，视作一次明确确认
+    await approveUsageOrigin(origin, options.dir).catch(() => undefined); // 记录失败不影响本次请求
+    return; // 放行
+  } // 结束确认分支
+  throw new UsageInputError('这个用量来源还没确认过：请在同一面板里填入 API Key 查询一次，确认之后就不再需要'); // 挡住悄悄把已保存的 Key 发给陌生主机
+} // 结束来源校验
 
 function usageFilePath(dir) { // 剩余额度缓存的路径
   return path.join(dir, 'usage.json'); // 与模型快照同目录，便于一起清理
@@ -509,12 +595,22 @@ export function appendUsageHistory(previous, entry, limit = MAX_USAGE_HISTORY) {
   return list.slice(-limit); // 只保留最近的若干条
 } // 结束历史追加
 
+function historyEntry(usage) { // 历史只需要分析用得到的字段，其余派生字段会白白撑大文件
+  const windows = {}; // 精简后的三窗口读数
+  for (const window of USAGE_WINDOWS) { // 逐窗口取值
+    const item = usage.windows?.[window.key]; // 该窗口读数
+    if (item === null || item === undefined) { windows[window.key] = null; continue; } // 缺数据照实留空
+    windows[window.key] = { percent: item.percent, resetsAt: item.resetsAt ?? null }; // 只留百分比与重置时刻
+  } // 结束取值
+  return { at: Date.parse(usage.fetchedAt) || Date.now(), windows }; // 读数时间与精简窗口
+} // 结束历史条目
+
 export async function writeUsage(usage, dir = snapshotDir()) { // 原子写入额度缓存
   await fs.mkdir(dir, { recursive: true, mode: 0o700 }); // 保证目录存在且仅本人可读
   const target = usageFilePath(dir); // 目标文件
   const temp = path.join(dir, `.usage.json.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`); // 临时文件
   try { // 写入过程
-    await fs.writeFile(temp, JSON.stringify(usage, null, 2), { mode: 0o600 }); // 只写额度，不含 Key
+    await fs.writeFile(temp, JSON.stringify(usage), { mode: 0o600 }); // 只写额度且不缩进：文件小一半，写放大随之减半
     await fs.rename(temp, target); // 同目录原子替换
   } catch (error) { // 写入失败
     await fs.rm(temp, { force: true }); // 清理临时文件
@@ -536,6 +632,15 @@ export async function performUsageCheck(options = {}) { // 查询一次额度并
   } catch (error) { // 原始地址不是合法来源
     origin = null; // 视为使用默认
   } // 结束来源解析
+  let fallbackOrigin = null; // 备用来源的 origin，确认与页面地址都要用
+  try { // 备用地址同样先规范化
+    fallbackOrigin = normalizeWebOrigin(options.fallbackUrl); // 非法地址按未填写处理
+  } catch (error) { // 备用地址不合法就忽略
+    fallbackOrigin = null; // 不影响主来源
+  } // 结束备用解析
+  // 已保存的 Key 不允许被一次请求带去任意主机，否则任何同源页面都能借这个路由把 Key 发出去
+  await assertOriginAllowed(origin, { dir, explicitKey: options.explicitKey === true }); // 校验主来源
+  await assertOriginAllowed(fallbackOrigin, { dir, explicitKey: options.explicitKey === true }); // 校验备用来源
   if (apiKey.length > 0) { // 有 Key 才请求
     try { // 主来源
       const parsed = await fetchUsage(apiKey, options.signal, { url, orgId: options.orgId }); // 请求官方用量
@@ -543,12 +648,12 @@ export async function performUsageCheck(options = {}) { // 查询一次额度并
       source = url === USAGE_URL ? 'official' : 'custom'; // 标注来源
     } catch (error) { // 主来源失败
       errors.push(error instanceof Error ? error.message : String(error)); // 收集原因
-      if (options.fallbackUrl) { // 配置了备用地址才尝试
+      if (fallbackOrigin !== null || options.fallbackUrl) { // 配置了备用地址才尝试
         try { // 备用来源
           const parsed = await fetchUsage(apiKey, options.signal, { url: options.fallbackUrl, orgId: options.orgId }); // 请求备用用量
           usage = parsed; // 记录成功结果
           source = 'fallback'; // 标注备用来源
-          origin = normalizeWebOrigin(options.fallbackUrl) ?? origin; // 成功来源用于拼接页面地址
+          origin = fallbackOrigin ?? origin; // 成功来源用于拼接页面地址
         } catch (fallbackError) { // 备用也失败
           errors.push(fallbackError instanceof Error ? fallbackError.message : String(fallbackError)); // 追加原因
         } // 结束备用异常
@@ -558,8 +663,7 @@ export async function performUsageCheck(options = {}) { // 查询一次额度并
     errors.push('还没有保存 OpenCode API Key，无法查询用量'); // 给出可行动提示
   } // 结束 Key 判断
   if (usage !== null) { // 只有成功读数才更新缓存与历史
-    const at = Date.parse(usage.fetchedAt); // 本次读数的时间
-    const history = appendUsageHistory(stored?.history, { at: Number.isFinite(at) ? at : Date.now(), windows: usage.windows }, MAX_USAGE_HISTORY); // 追加到读数历史，供用量分析估算换算价
+    const history = appendUsageHistory(stored?.history, historyEntry(usage), MAX_USAGE_HISTORY); // 追加精简后的读数，供节奏分析估算换算价
     await writeUsage({ ...usage, source, history }, dir).catch(() => undefined); // 成功才覆盖缓存，写失败不影响返回
   } // 结束成功分支
   const current = usage ?? stored; // 本次或上次

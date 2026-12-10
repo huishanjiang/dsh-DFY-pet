@@ -21,8 +21,25 @@ const DEFAULT_TTL_MS = 60_000; // 一分钟内重复请求直接复用缓存，�
 /** 超过这个天数的会话不再读取，避免历史会话把每次刷新拖慢。 */
 const MAX_SESSION_AGE_DAYS = 120;
 
+/** 任何聚合结果都只用到最近这些天的数据，更早的事件直接不读、不建记录。 */
+const MAX_AGGREGATE_WINDOW_DAYS = 31; // 本月窗口 29 天，多留两天余量，零点边界也不会漏
+
 /** 每个周期回溯的天数：本日=0、本周=6（周一到今天共 7 天）、本月=29。 */
 const PERIOD_SPAN_DAYS = { day: 0, week: 6, month: 29 };
+
+/** Intl 构造是这段代码最大的固定开销，按时区与用途缓存实例，避免逐条事件新建。 */
+const FORMATTERS = new Map(); // 键：`用途|时区`
+const FORMATTER_LIMIT = 48; // 正常只会出现个位数时区，超过上限整体清空即可
+
+function formatterFor(kind, timeZone, options) { // 取（或建）一个可复用的格式化器
+  const key = `${kind}|${timeZone}`; // 用途加时区唯一确定一个格式化器
+  const hit = FORMATTERS.get(key); // 先查缓存
+  if (hit !== undefined) return hit; // 命中就直接复用
+  if (FORMATTERS.size >= FORMATTER_LIMIT) FORMATTERS.clear(); // 超出上限整体清空，避免无界增长
+  const created = new Intl.DateTimeFormat(kind === 'date' ? 'en-CA' : 'en-US', options); // 按用途选一致的区域设置
+  FORMATTERS.set(key, created); // 记入缓存
+  return created; // 返回新实例
+} // 结束格式化器缓存
 
 /**
  * 把毫秒时间戳换算成指定时区的日历日期。
@@ -31,7 +48,7 @@ const PERIOD_SPAN_DAYS = { day: 0, week: 6, month: 29 };
  * @returns {{ y: number, m: number, d: number }} - 该时区下的年月日。
  */
 export function localDate(ms, timeZone) { // 毫秒时间戳转指定时区的年月日
-  const parts = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(ms)); // 取本地年月日各段
+  const parts = formatterFor('date', timeZone, { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(ms)); // 取本地年月日各段
   const lookup = {}; // 段类型到取值的映射
   for (const part of parts) lookup[part.type] = part.value; // 逐段收集
   return { y: Number(lookup.year), m: Number(lookup.month), d: Number(lookup.day) }; // 返回年月日
@@ -44,7 +61,7 @@ export function localDate(ms, timeZone) { // 毫秒时间戳转指定时区的�
  * @returns {number} - 0 到 23 的小时数。
  */
 export function localHour(ms, timeZone) { // 毫秒时间戳转指定时区的小时数
-  const parts = new Intl.DateTimeFormat('en-US', { timeZone, hour12: false, hour: '2-digit' }).formatToParts(new Date(ms)); // 取本地小时
+  const parts = formatterFor('hour', timeZone, { timeZone, hour12: false, hour: '2-digit' }).formatToParts(new Date(ms)); // 取本地小时
   const lookup = {}; // 段类型到取值的映射
   for (const part of parts) lookup[part.type] = part.value; // 逐段收集
   return Number(lookup.hour) % 24; // 返回小时数
@@ -57,7 +74,7 @@ export function localHour(ms, timeZone) { // 毫秒时间戳转指定时区的�
  * @returns {number} - 偏移毫秒，东八区为 -8 小时。
  */
 function zoneOffset(ms, timeZone) {
-  const parts = new Intl.DateTimeFormat('en-US', { timeZone, hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(new Date(ms)); // 取本地时间各段
+  const parts = formatterFor('offset', timeZone, { timeZone, hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(new Date(ms)); // 取本地时间各段
   const lookup = {}; // 段类型到取值的映射
   for (const part of parts) lookup[part.type] = part.value; // 逐段收集
   const asUtc = Date.UTC(Number(lookup.year), Number(lookup.month) - 1, Number(lookup.day), Number(lookup.hour) % 24, Number(lookup.minute), Number(lookup.second)); // 把本地时间当作 UTC 拼出毫秒
@@ -157,18 +174,27 @@ function buildSeries(records, bounds, options) {
   } // 结束切分方式
   for (const record of records) { // 逐条记录落到对应点位
     if (record.time < bounds.start) continue; // 周期起点之前的记录不计入
-    const point = period === 'day' // 本日落到小时点位
-      ? index.get(String(localHour(record.time, timeZone))) // 按小时找点位
-      : index.get(`${localDate(record.time, timeZone).y}-${String(localDate(record.time, timeZone).m).padStart(2, '0')}-${String(localDate(record.time, timeZone).d).padStart(2, '0')}`); // 按日期找点位
-    if (point === undefined) continue; // 找不到对应点位就跳过
-    point.input += record.input; // 累加未缓存输入
-    point.output += record.output; // 累加输出
-    point.cacheRead += record.cacheRead; // 累加缓存读取
-    point.total += record.total; // 累加总量
-    point.calls += 1; // 累加调用次数
+    if (period === 'day') { // 本日落到小时点位
+      const point = index.get(String(localHour(record.time, timeZone))); // 按小时找点位
+      if (point === undefined) continue; // 找不到对应点位就跳过
+      addToPoint(point, record); // 累加到该小时
+    } else { // 本周与本月按日期找点位
+      const date = localDate(record.time, timeZone); // 只在需要时换算一次，避免同一条记录算三遍
+      const point = index.get(`${date.y}-${String(date.m).padStart(2, '0')}-${String(date.d).padStart(2, '0')}`); // 按日期找点位
+      if (point === undefined) continue; // 找不到对应点位就跳过
+      addToPoint(point, record); // 累加到该日期
+    } // 结束点位类型
   } // 结束逐条落点
   return { unit: period === 'day' ? 'hour' : 'day', points }; // 返回序列
 }
+
+function addToPoint(point, record) { // 把一条记录累加到序列点位
+  point.input += record.input; // 累加未缓存输入
+  point.output += record.output; // 累加输出
+  point.cacheRead += record.cacheRead; // 累加缓存读取
+  point.total += record.total; // 累加总量
+  point.calls += 1; // 累加调用次数
+} // 结束点位累加
 
 /**
  * 把若干条用量记录按模型与周期汇总。
@@ -215,20 +241,21 @@ function summarize(records, bounds, options) {
 /**
  * 从一条会话日志里抽出带用量的模型调用。
  * @param {Array<object>} events - 会话事件列表。
- * @param {number} minSeq - 只认领 seq 大于该值的事件；传 -1 表示全认领。
- * @returns {Array<object>} - 抽出的用量记录。
+ * @param {number} since - 只保留这个时刻之后的记录；更早的聚合结果里也用不到。
+ * @returns {Array<object>} - 抽出的用量记录，带 seq 供调用方统一裁剪认领范围。
  */
-function extractUsage(events, minSeq) { // 从一条会话日志里抽出带用量的模型调用
+function extractUsage(events, since = 0) { // 从一条会话日志里抽出带用量的模型调用
   const rows = []; // 抽出的用量记录
   for (const event of events) { // 逐个事件检查
     if (event === null || typeof event !== 'object') continue; // 跳过异常事件
     if (event.type !== 'assistant/message') continue; // 只有助手消息带用量
+    const time = typeof event.time === 'number' ? event.time : 0; // 事件时间戳
+    if (time < since) continue; // 早于聚合窗口的记录不建对象，省下内存与后续遍历
     const data = event.data; // 事件正文
     if (data === null || typeof data !== 'object') continue; // 跳过没有正文的
     const usage = data.usage; // 用量对象
     if (usage === null || typeof usage !== 'object') continue; // 没用量说明这步没真正调用模型
-    const seq = typeof event.seq === 'number' ? event.seq : 0; // 事件序号
-    if (seq <= minSeq) continue; // 超出认领范围
+    const seq = typeof event.seq === 'number' ? event.seq : 0; // 事件序号：读全部会话之后再按父会话可读性裁剪
     const source = (data.message === null || typeof data.message !== 'object' ? {} : data.message.source) || {}; // 该步实际调用的供应商与模型
     const provider = typeof source.provider === 'string' ? source.provider : 'unknown'; // 供应商标识
     const model = typeof source.model === 'string' ? source.model : 'unknown'; // 模型标识
@@ -236,7 +263,8 @@ function extractUsage(events, minSeq) { // 从一条会话日志里抽出带用�
     const output = usage.outputTokens || 0; // 输出 token
     const cacheRead = usage.cacheReadTokens || 0; // 命中缓存读取的 token
     rows.push({ // 记一条用量
-      time: typeof event.time === 'number' ? event.time : 0, // 事件时间戳
+      seq, // 事件序号，供调用方按父会话是否计入来裁剪
+      time, // 事件时间戳
       provider, // 供应商标识
       model, // 模型标识
       key: `${provider}::${model}`, // 预拼好的匹配键，供按模型筛选时免去重复拼接
@@ -264,14 +292,24 @@ function seedBoundary(events) {
   return boundary; // 返回分界序号
 }
 
+function latestEventTime(events) { // 取一份会话日志里最后一条事件的时间
+  let latest = 0; // 默认没有事件
+  for (const event of events) { // 逐个事件比较
+    if (event === null || typeof event !== 'object') continue; // 跳过异常事件
+    if (typeof event.time === 'number' && event.time > latest) latest = event.time; // 只记更大的那个
+  } // 结束比较
+  return latest; // 返回最后事件时间
+} // 结束最后事件时间
+
 /** 读取全部会话并按本日/本周/本月汇总 Token 用量。 */
 export async function collectTokenUsage(sessionQuery, options = {}) { // 读取全部会话并汇总 Token 用量
   const now = typeof options.now === 'number' ? options.now : Date.now(); // 当前时刻
   const timeZone = typeof options.timeZone === 'string' && options.timeZone.length > 0 ? options.timeZone : 'Asia/Shanghai'; // 统计时区
   const ttlMs = typeof options.ttlMs === 'number' ? options.ttlMs : DEFAULT_TTL_MS; // 缓存时长
   const force = options.force === true; // 是否跳过缓存
-  const cacheKey = `${timeZone}|${new Date(now).toISOString().slice(0, 10)}`; // 时区与本地日期都一致时缓存的统计口径才不变
-  const scan = await collectUsageRows(sessionQuery, { now, ttlMs, force, cacheKey }); // 带缓存地重放会话日志
+  const todayKey = localDate(now, timeZone); // 本地的今天：跨日之后缓存口径要变
+  const cacheKey = `${timeZone}|${todayKey.y}-${todayKey.m}-${todayKey.d}`; // 时区与本地日期都一致时缓存的统计口径才不变
+  const scan = await collectUsageRows(sessionQuery, { now, ttlMs, force, cacheKey, lastActivity: options.lastActivity }); // 带缓存地重放会话日志，冷会话直接跳过
   const vendor = typeof options.vendor === 'string' ? options.vendor.trim() : ''; // 可选：只统计某个供应商
   const model = typeof options.model === 'string' ? options.model.trim() : ''; // 可选：只统计某个模型
   const rows = vendor.length > 0 || model.length > 0 // 带筛选时按供应商/模型过滤
@@ -309,7 +347,7 @@ export async function collectTokenUsage(sessionQuery, options = {}) { // 读取�
 /**
  * 按需重放会话日志并返回全部用量记录，结果按「时区 + 本地日期」缓存，供各面板共用。
  * @param {object} sessionQuery - DSH 的会话查询服务。
- * @param {{ now?: number, ttlMs?: number, force?: boolean, cacheKey?: string }} options - 当前时刻、缓存时长、是否跳过缓存与缓存键。
+ * @param {{ now?: number, ttlMs?: number, force?: boolean, cacheKey?: string, lastActivity?: Map<string, number> }} options - 当前时刻、缓存时长、是否跳过缓存、缓存键与各会话最近事件时间。
  * @returns {Promise<{ rows: Array<object>, sessions: object, scannedAt: number, cached: boolean }>} - 用量记录与扫描统计。
  */
 export async function collectUsageRows(sessionQuery, options = {}) { // 复用会话日志重放，避免各面板各读一遍
@@ -317,6 +355,8 @@ export async function collectUsageRows(sessionQuery, options = {}) { // 复用�
   const ttlMs = typeof options.ttlMs === 'number' ? options.ttlMs : DEFAULT_TTL_MS; // 缓存时长
   const force = options.force === true; // 是否跳过缓存
   const cacheKey = typeof options.cacheKey === 'string' ? options.cacheKey : 'default'; // 缓存分组键，口径不同的事件不能混用
+  const activity = options.lastActivity instanceof Map ? options.lastActivity : null; // Host 记下的各会话最近事件时间，用来跳过冷会话
+  const scanSince = now - MAX_AGGREGATE_WINDOW_DAYS * 86_400_000; // 聚合窗口起点：更早的记录任何面板都用不到
   const state = collectUsageRows.state; // 模块级缓存，跨请求复用
   if (!force && state.rows !== null && state.cacheKey === cacheKey && now - state.cachedAt < ttlMs) { // 命中新鲜缓存
     return { rows: state.rows, sessions: state.sessions, scannedAt: state.cachedAt, cached: true }; // 直接返回上次重放结果
@@ -329,7 +369,8 @@ export async function collectUsageRows(sessionQuery, options = {}) { // 复用�
     if (typeof id === 'string' && id.length > 0) listedIds.add(id); // 登记 id
   } // 结束登记
   const oldestAllowed = now - MAX_SESSION_AGE_DAYS * 86_400_000; // 允许读取的最老会话时间
-  const rows = []; // 全部用量记录
+  const pending = []; // 每个会话待裁剪的用量记录：父会话是否可读要等全部读完才知道
+  const readableIds = new Set(); // 本次真正读成功的会话 id，用来判断父会话的继承段有没有别人认领
   let scanned = 0; // 实际读取的会话数
   let skipped = 0; // 跳过的会话数
   let failed = 0; // 读取失败的会话数
@@ -345,6 +386,13 @@ export async function collectUsageRows(sessionQuery, options = {}) { // 复用�
       skipped += 1; // 计入跳过
       continue; // 继续下一个
     } // 结束时效检查
+    if (activity !== null) { // Host 已经记下这个会话的最后活动时间
+      const seen = activity.get(id); // 上次事件时间
+      if (typeof seen === 'number' && seen < scanSince) { // 之后没有新事件，重放也只会得到窗口外的记录
+        skipped += 1; // 计入跳过
+        continue; // 直接跳过整份日志
+      } // 结束活动时间判断
+    } // 结束活动表判断
     let events = null; // 读到的会话事件
     let inheritedCount = 0; // 会话声明的继承事件条数
     try { // 读取会话日志
@@ -356,30 +404,42 @@ export async function collectUsageRows(sessionQuery, options = {}) { // 复用�
       continue; // 继续下一个会话
     } // 结束读取
     scanned += 1; // 计入已扫描
-    const boundary = seedBoundary(events); // 继承与自有的分界
-    const parentId = typeof header.parentSession === 'string' ? header.parentSession : ''; // 父会话 id
-    const parentPresent = parentId.length > 0 && listedIds.has(parentId); // 父会话是否还在
-    const parentReadable = parentPresent && !state.unreadable.has(parentId); // 父会话是否读得动
-    // 父会话还在就只认自有事件；父会话没了就由子会话把继承的一段也认领，否则这段用量会凭空消失。
-    // 分界优先用日志里的 session/end-seed 标记；标记缺失时退回会话声明的继承条数。
-    let minSeq = -1; // 默认整份日志都认领
-    if (parentPresent && parentReadable) { // 只有父会话还在时才要剔除继承段
-      minSeq = boundary >= 0 ? boundary : (inheritedCount > 0 ? inheritedCount - 1 : -1); // 取分界序号
-    } // 结束剔除判断
-    for (const row of extractUsage(events, minSeq)) rows.push(row); // 抽出并汇总用量
-    if (parentPresent && !parentReadable) state.unreadable.add(id); // 记下这个会话自己也读不动，供后续判断
+    readableIds.add(id); // 记下读成功的会话，后面据此判断父会话的继承段是否已被计入
+    if (activity !== null) { // 回写本次观察到的最后事件时间，下次扫描可直接跳过冷会话
+      const latest = latestEventTime(events); // 这份日志里最后一条事件的时间
+      if (latest > 0) activity.set(id, Math.max(activity.get(id) ?? 0, latest)); // 只往前推进，避免乱序把时间改小
+    } // 结束活动时间回写
+    pending.push({ // 先存下裁剪所需的信息，等全部会话读完再决定认领范围
+      id, // 会话 id
+      parentId: typeof header.parentSession === 'string' ? header.parentSession : '', // 父会话 id
+      boundary: seedBoundary(events), // 日志里的继承分界序号，-1 表示没有标记
+      inheritedCount, // 标记缺失时退回的继承条数
+      rows: extractUsage(events, scanSince), // 整份日志的用量记录，只留聚合窗口内且带 seq
+    }); // 结束收集
   } // 结束逐会话处理
+  const rows = []; // 裁剪后的全部用量记录
+  for (const session of pending) { // 逐会话裁剪认领范围
+    const parentListed = session.parentId.length > 0 && listedIds.has(session.parentId); // 父会话是否还在列表里
+    // 父会话还在且这次读得动，继承段已经由父会话计入，只认自有事件；
+    // 父会话被删或读不动时，继承段只有这一份副本，整段认领，否则用量会凭空少一截。
+    const ownedByParent = parentListed && readableIds.has(session.parentId); // 继承段是否已由父会话计入
+    const minSeq = ownedByParent // 只有父会话计入过才需要剔除继承段
+      ? (session.boundary >= 0 ? session.boundary : (session.inheritedCount > 0 ? session.inheritedCount - 1 : -1)) // 优先用 end-seed 标记，缺失时退回继承条数
+      : -1; // 没有父会话认领，整份日志都要算进来
+    for (const row of session.rows) { // 逐条用量记录
+      if (row.seq > minSeq) rows.push(row); // 只保留认领范围内的记录
+    } // 结束记录筛选
+  } // 结束裁剪
   const sessions = { listed: records.length, scanned, skipped, failed }; // 会话统计
   state.rows = rows; // 写入缓存
   state.sessions = sessions; // 缓存会话统计
   state.cachedAt = now; // 记录缓存时间
   state.cacheKey = cacheKey; // 记录缓存口径
-  state.unreadable = new Set(); // 重置读不动的会话集合
   return { rows, sessions, scannedAt: now, cached: false }; // 返回本次重放结果
 }
 
 /** 模块级缓存：跨面板复用同一次会话日志重放，避免重复读文件。 */
-collectUsageRows.state = { rows: null, sessions: null, cachedAt: 0, cacheKey: '', unreadable: new Set() };
+collectUsageRows.state = { rows: null, sessions: null, cachedAt: 0, cacheKey: '' }; // 缓存内容只放重放结果与会话统计，父会话可读性不再跨请求保留
 
 /** 清空聚合缓存，供调试或强制刷新使用。 */
 export function resetTokenUsageCache() { // 清空聚合缓存
