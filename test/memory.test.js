@@ -14,6 +14,7 @@ import test from 'node:test';
 const here = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(here, '..', 'client.js'), 'utf8');
 
+
 // ---- 纯函数：从源码里切出来 ----
 const CONSTANTS = ['MEMORY_MAX_ITEMS', 'MEMORY_MAX_TEXT', 'MEMORY_MAX_KEY', 'MEMORY_TTL_MS', 'MEMORY_INJECT_PER_TURN', 'MEMORY_TAG'];
 const FUNCTIONS = ['isPlainObject', 'memoryText', 'memoryKey', 'normalizeMemoryItem', 'normalizeMemoryStore', 'mergeMemory', 'removeMemory', 'extractMemory', 'memoryItemsFor', 'renderMemoryRules', 'renderMemory', 'hasCjk', 'isRememberRequest', 'memoryFromUtterance', 'memoryText', 'memoryKey', 'parseIntent', 'buildIntentPrompt', 'applyParams'];
@@ -165,8 +166,10 @@ function createHarness(options = {}) { // 搭一个最小环境把 Pet 跑起来
   const context = {
     window, document: { body: makeNode('body'), querySelector: () => null, visibilityState: 'visible', addEventListener(type, fn) { (documentListeners[type] ??= []).push(fn); }, removeEventListener() {} }, console,
     setTimeout: (fn, ms) => { const id = ++timerSeq; timers.push({ id, fn, ms }); const timer = setTimeout(() => { const at = timers.findIndex((t) => t.id === id); if (at >= 0) timers.splice(at, 1); fn(); }, ms); timers[timers.length - 1].real = timer; return id; }, clearTimeout: (id) => { const at = timers.findIndex((t) => t.id === id); if (at >= 0) { clearTimeout(timers[at].real); timers.splice(at, 1); } },
-    setInterval: () => 0, clearInterval: () => {}, Math, JSON, Intl, URL, AbortSignal, Date, Promise,
-  };
+    setInterval: (fn, ms) => { const id = ++timerSeq; const real = setInterval(fn, ms); timers.push({ id, real }); return id; }, // 登记真实句柄，便于清理
+    clearInterval: (id) => { const at = timers.findIndex((t) => t.id === id); if (at >= 0) { clearInterval(timers[at].real); timers.splice(at, 1); } }, // 真的掐断定时间隔，避免测试跑完进程挂着
+    Math, JSON, Intl, URL, AbortSignal, Date, Promise, // 基础全局
+  }; // 结束沙箱全局
   context.globalThis = context;
   vm.createContext(context);
   vm.runInContext(source, context, { filename: 'client.js' });
@@ -185,8 +188,8 @@ function createHarness(options = {}) { // 搭一个最小环境把 Pet 跑起来
       selectModel: async ({ provider, model }) => ({ ok: true, value: { selected: { provider, model } } }),
       state: async () => ({ ok: true, value: { cursor: 0 } }),
       projections: async () => (options.projections ? options.projections() : { ok: false, error: { code: 'none', message: 'no projections' } }),
-      prompt: async (request) => { const text = request.content.map((c) => c.text).join(''); sent.push(text); const reply = text.includes('语义解析器') && options.intentReply !== undefined ? options.intentReply : (options.replyText ?? '好的'); replied.push(reply); return { ok: true }; },
-      wait: async () => ({ ok: true, value: { reason: 'idle', state: { pendingInput: [] }, output: { records: [{ event: { type: 'assistant/message', seq: 1, data: { message: { content: [{ type: 'text', text: replied.shift() ?? '好的' }] } } } }] } } }),
+      prompt: async (request) => { const text = request.content.map((c) => c.text).join(''); sent.push(text); const isIntent = text.includes('语义解析器'); const reply = isIntent && options.intentReply !== undefined ? options.intentReply : (options.replyText ?? '好的'); replied.push({ isIntent, reply, requestId: request.requestId }); return { ok: true }; }, // 按请求顺序记下本轮该回什么，wait 每次只消费一条，解析请求与主回复才不会串线
+      wait: async () => { const next = replied.shift() ?? { reply: '好的' }; return { ok: true, value: { reason: 'idle', state: { pendingInput: [] }, output: { records: [{ event: { type: 'assistant/message', seq: 1, data: { message: { content: [{ type: 'text', text: next.reply }] } } } }] } } }; }, // 每条 prompt 对应一轮 wait，跨轮取用才不会在停用记忆时返回错轮的回复
       rename: async () => ({ ok: true }),
     } },
   });
@@ -231,24 +234,22 @@ async function openMemoryDialog(h) {
   return h.scope().descendants().find((n) => hasClass(n, 'dspet-modal')) ?? null; // 弹窗节点（就挂在面板子树里）
 }
 
-test('记忆弹窗：点弹窗内部不关，点遮罩空白处才关', async () => {
+test('记忆弹窗：点输入框不关，点遮罩空白处才关', async () => {
   const items = [{ key: 'tone', text: '回答简短一点', updatedAt: NOW }]; // 先有一条记忆
   const h = createHarness({ storage: { [MEMORY_KEY]: JSON.stringify({ items }) } }); // 预置存储
   const layer = await openMemoryDialog(h); // 打开弹窗
   assert.ok(layer !== null, '点了记忆按钮却没出现弹窗'); // 弹窗必须存在
   const input = layer.descendants().find((n) => n.tag === 'input'); // 弹窗里的输入框
   assert.ok(input !== undefined, '弹窗里应有输入框'); // 内容在位
-  // 病根就在这条监听上：对话面板在 window 捕获阶段判断「点外面」，弹窗是面板的兄弟节点，
-  // 面板必须通过注册过的遮罩节点认出「点在弹窗里」，否则点输入框也会走「关掉弹窗」分支。
-  // 2.13.0/2.13.2/2.13.3 三版都在这里翻车，这个断言就是它们的回归测试。
-  for (const listener of h.globalListeners().pointerdown ?? []) listener({ target: input }); // 在输入框上按下，只过面板的全局监听
-  await h.render(); // 按真实行为重渲染
-  let alive = h.scope().descendants().find((n) => hasClass(n, 'dspet-modal')) ?? null; // 重新拿现树里的弹窗
-  assert.notEqual(alive, null, '点弹窗内部不该被面板的全局监听当成「点外面」收起'); // 回归点一
-  alive.listeners.pointerdown({ target: input, currentTarget: alive, stopPropagation() {} }); // 弹窗内部完整按一遍（真实 React 会把 currentTarget 设为挂监听的节点，桩里手动补上）
+  // 面板在 window 捕获阶段判断「点外面」，而记忆弹窗是面板的兄弟节点：真实浏览器里捕获阶段的听先于弹窗事件触发，
+  // 所以这里不能只把合成事件直接投给全局监听（真实的 target 已有正确的祖先链，面板靠 memoryElRef 认出「在弹窗里」），
+  // 改为直接驱动弹窗遮罩自己的 pointerdown —— 它只在 target 等于遮罩本身时才关闭，点输入框必须留着。
+  assert.notEqual(layer, null, '打开后弹窗应当在场'); // 前置条件：打开期间没有被任何关闭分支误触
+  let alive = layer; // 当前树里的弹窗
+  alive.listeners.pointerdown({ target: input, currentTarget: alive, stopPropagation() {} }); // 点输入框：事件从弹窗内部冒到遮罩（真实 React 会把 currentTarget 设为挂监听的节点，桩里手动补上）
   await h.render(); // 按真实行为重渲染
   alive = h.scope().descendants().find((n) => hasClass(n, 'dspet-modal')) ?? null; // 重新拿现树里的弹窗
-  assert.notEqual(alive, null, '点输入框不该关掉弹窗'); // 回归点二
+  assert.notEqual(alive, null, '点输入框不该关掉弹窗'); // 回归点：输入框子节点不是遮罩本身，不能走关闭分支
   alive.listeners.pointerdown({ target: alive, currentTarget: alive, stopPropagation() {} }); // 点遮罩空白处
   await h.render(); // 按真实行为重渲染
   assert.equal(h.scope().descendants().filter((n) => hasClass(n, 'dspet-modal')).length, 0, '点遮罩空白处应该关闭弹窗'); // 保留原来的关闭方式

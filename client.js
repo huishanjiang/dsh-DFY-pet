@@ -1564,8 +1564,6 @@ window.__ModuleLoader__.load({
       const memoryElRef = React.useRef(null); // 记忆弹窗的遮罩节点：与模型弹窗的 pickerElRef 同一个套路，全局点击判断必须认它，否则点弹窗内部会被当成「点外面」
       const memory = normalizeMemoryStore(props.memory); // 直接用父组件传下来的记忆：复制成 state 的话只在挂载时读一次，写入后标题栏的条数就不会更新
       const [remember, setRemember] = React.useState(() => { try { return window.localStorage.getItem(CHAT_REMEMBER_KEY) !== '0'; } catch (error) { return true; } }); // 「记住」开关，默认开；关掉后连记忆注入也停
-      const rememberRef = React.useRef(remember); // 发送时读取最新开关，避免闭包拿到旧值
-      rememberRef.current = remember; // 每次渲染同步
       const toggleRemember = () => { // 切换「记住」：关掉后新偏好不再写进记忆，已有条目原样保留
         const next = !remember; // 目标状态
         setRemember(next); // 立即更新勾选
@@ -2884,10 +2882,10 @@ window.__ModuleLoader__.load({
             } catch (error) { /* 忽略投影读取失败 */ } // 结束投影读取
             if (text.trim().length === 0) { // 没有正文
               const detail = describeTurn(route, value, records, used); // 先把原因拼出来，后面每条分支都要用
+              setChatUsed(used); // 超时与待确认也要回填：这三条分支都拿不到正文，标题栏同样要显示真正用过的模型
               if (value?.reason === 'timeout') throw new Error(translate('chatErrTimeout') + detail); // 超时
               if (value?.state?.pendingInput?.length > 0) throw new Error(translate('chatErrPending') + detail); // 需要人工确认
               const hint = thinking ? '（她只输出了思考过程，多半是推理档位或模型路由不对，换个模型试试）' : ''; // 只有思考没有正文
-              setChatUsed(used); // 连成功与否都按投影回填面板，让标题栏始终显示真正用过的模型
               throw new Error(translate('chatErrEmptyReply', { detail: detail + hint })); // 其它情况下模型没给文本
             } // 结束空回复
             setChatUsed(used); // 成功时同样回填实际路由
