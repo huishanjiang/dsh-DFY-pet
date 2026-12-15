@@ -60,22 +60,6 @@ window.__ModuleLoader__.load({
     const TOKEN_REPORT_INTERVAL_MS = 60 * 60_000; // 两次播报的最小间隔：一小时
     const TOKEN_REPORT_IDLE_MS = 15 * 60_000; // 多久没有操作算空闲
     const TOKEN_REPORT_STEP_MS = 3 * 60_000; // 每次检查间隔：三分钟
-    const CHAT_MODEL_KEY = 'dsh.deepseek-pet.chat.model'; // 对话面板所选模型的本地键
-    const CHAT_ROUTE_KEY = 'dsh.deepseek-pet.chat.route'; // 宠物会话实际生效的 provider::model，切换模型时用来判断旧会话还能不能用
-    const CHAT_SESSION_KEY = 'dsh.deepseek-pet.chat.sessionId'; // 对话专用会话身份的本地键，重开页面后还能接着聊
-    const CHAT_REPLY_TIMEOUT_MS = 120000; // 单次回复最长等待时间，超时给出提示而不是一直转圈
-    const CHAT_DRAIN_TIMEOUT_MS = 10000; // 发送前排空的单轮上限：再次发送要等这么久，别让用户干坐太久
-    const PET_PRESET_ID = 'pet'; // cordis.patch.yml 里声明的人设预设 id
-    const CHAT_PRESET_KEY = 'dsh.deepseek-pet.chat.preset'; // 记录会话挂的人设版本，切换人设时放弃旧会话
-    const CHAT_PRESET_VERSION = 'pet-v2'; // 人设版本：加上「记忆」说明后升级，旧会话没有这段说明，需要换新会话
-    const CHAT_MEMORY_KEY = 'dsh.deepseek-pet.chat.memory'; // 对话记忆（用户偏好）的本地键
-    const CHAT_REMEMBER_KEY = 'dsh.deepseek-pet.chat.remember'; // 「记住」开关的本地键（'0' 表示只回答、不记）
-    const MEMORY_MAX_ITEMS = 20; // 记忆条数上限：再多就挤占上下文，用户也记不过来
-    const MEMORY_MAX_TEXT = 120; // 单条记忆上限：稍长于一句话，超长截断
-    const MEMORY_MAX_KEY = 40; // 记忆键上限，同一情境只保留最新说法
-    const MEMORY_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 九十天不更新的条目自动过期，性格会随时间漂移
-    const MEMORY_INJECT_PER_TURN = 12; // 每轮注入的条数：记忆前缀太长会挤掉真正的对话
-    const MEMORY_MARK_OPEN = '[memory:'; // 记忆标记的固定开头，扫描时只认这一种写法
     const EVENT_REPORT_KEY = 'dsh.deepseek-pet.events.enabled'; // 事件播报开关的本地键（'0' 表示关）
     const EVENT_POLL_MS = 1250; // 轮询会话运行状态的间隔：刻意避开 wave 动画复位定时器的 1120+80=1200，免得两者节拍咬死
     const EVENT_SLEEP_AFTER_MS = 10 * 60_000; // 超过十分钟没有任何会话在跑就当她睡着了
@@ -238,12 +222,12 @@ window.__ModuleLoader__.load({
         anEmptyHint: 'No token usage recorded for this slice yet.', // 该筛选下没有用量
         anStale: 'Showing the last saved reading.', // 旧读数
         tkIdleBubble: 'Idle recap', // 空闲气泡里的标签
-        tkIdleBubbleHint: 'Right-click me → Token usage for the full panel.', // 空闲气泡里的引导语：完整统计在右键菜单里，双击是对话
+        tkIdleBubbleHint: 'Right-click me → Token usage for the full panel.', // 空闲气泡里的引导语：完整统计在右键菜单里
         tkIdleNoData: 'No model calls today yet.', // 本日还没有用量
         tkAutoReport: 'Idle recap', // 空闲播报开关标签
         tkAutoReportOn: 'On', // 空闲播报开启
         tkAutoReportOff: 'Off', // 空闲播报关闭
-        tkAutoReportHint: 'At most once an hour while nobody is using DSH: the pet pops a one-line token recap. Double-click her for today, the week and the month.', // 空闲播报说明
+        tkAutoReportHint: 'At most once an hour while nobody is using DSH: the pet pops a one-line token recap. Right-click her → Token usage for the full panel.', // 空闲播报说明
         tkMenu: 'Token usage', // Token 用量菜单项
         evMenuOn: 'Event reactions: on', // 事件播报开关：当前已开
         evMenuOff: 'Event reactions: off', // 事件播报开关：当前已关
@@ -349,61 +333,6 @@ window.__ModuleLoader__.load({
         ocSort: 'Usage sort', // 用量排序标签
         ocSortAsc: 'Ascending', // 升序
         ocSortDesc: 'Descending', // 降序
-        chatTitle: 'Chat with the big fat fish', // 对话面板标题
-        chatEmpty: 'Double-click me any time to chat. Say something~', // 空会话提示
-        chatPlaceholder: 'Say something… (Enter to send, Shift+Enter for a new line)', // 输入框占位
-        chatSend: 'Send', // 发送按钮
-        chatClose: 'Close chat', // 关闭按钮
-        chatClear: 'Clear chat', // 清空对话按钮
-        chatClearConfirm: 'Clear?', // 清空的二次确认提示
-        chatThinking: 'Thinking', // 等待回复占位
-        chatErrEmpty: 'Write something first.', // 空消息错误
-        chatErrRelay: 'Add a relay provider from the right-click menu first.', // 未配置中转站
-        chatErrReply: 'She could not reply', // 回复失败前缀
-        chatErrTimeout: 'The model took too long to answer.', // 等待超时
-        chatErrPending: 'The model needs your confirmation in the app first.', // 需要人工确认
-        chatErrBusy: 'Still waiting for her last reply.', // 上一条还停在转圈：提示排队，别让界面以为没发出去
-        chatErrEmptyReply: 'The model returned no text. {detail}', // 空回复：带上轮次诊断，否则用户无从判断原因
-        chatSessionTitle: 'Big fat fish chat', // 侧栏里宠物会话的标题
-        chatSessionBroken: 'Big fat fish chat (bad turn, can delete)', // 出过错的会话：改名提醒用户可以直接删掉
-        chatUsedNow: 'Actually used:', // 标题栏里实际路由的前缀
-        chatModelFailures: 'These providers failed to load and are hidden:', // 目录里被过滤掉的供应商
-        chatUsingModel: 'Selected:', // 消息区横幅前缀
-        chatNoModel: 'No model selected yet, pick one from the model menu.', // 还没选模型时的横幅
-        chatGreeting: 'Hi! The big fat fish is listening~', // 首条消息
-        chatModel: 'Model', // 模型下拉标签
-        chatModelPick: 'Choose a model', // 模型选择弹窗标题
-        chatProvider: 'Provider', // 级联一级：供应商
-        chatModelSearch: 'Search models…', // 模型检索占位
-        chatModelClear: 'Clear search', // 清空检索
-        chatModelNoMatch: 'No matching models', // 检索无结果
-        chatModelLoading: 'Reading models…', // 读取模型列表
-        chatModelEmpty: 'No models available', // 没有可选模型
-        chatModelError: 'Could not read models', // 读取失败前缀
-        chatErrNoModel: 'Pick an available model before sending.', // 没有可选模型时的发送提示
-        memOpen: 'Memory', // 面板标题栏的记忆按钮
-        memTitle: 'What she remembers about you', // 记忆弹窗标题
-        memDesc: 'She only keeps stable preferences you told her, {count}/{max}. Never the conversation itself; every line goes into the next reply, so keep them short.', // 弹窗说明
-        memRemember: 'Remember my preferences', // 底部开关
-        memRememberHint: 'When on, each reply also carries her saved memory. Turning it off stops sending and saving; entries already kept stay in the list.', // 开关提示：关掉只停注入与写入，已记住的条目保留
-        memOff: 'memory off', // 关掉记忆时标题栏上的小标
-        memOffHint: 'Preferences are neither sent nor saved.', // 小标的提示
-        memEmpty: 'Nothing yet. Tell her how you like things, or add a line here.', // 空列表
-        memKey: 'Key', // 键输入框占位
-        memText: 'Preference', // 正文输入框占位
-        memAdd: 'Add', // 添加按钮
-        memAddPlaceholder: 'e.g. Keep answers short and lead with the conclusion.', // 新增行占位
-        memDelete: 'Forget this', // 删除按钮
-        memSave: 'Save', // 保存按钮
-        memSaved: 'Got it, memory saved.', // 保存后的气泡
-        memSavedMany: 'Several new preferences saved.', // 一次记下多条时的气泡
-        memRemembered: '（Noted.）', // 模型记下新偏好时追加在回复末尾
-        memKnown: '（Already had that in mind.）', // 模型确认已知时追加在回复末尾
-        memMissed: '（This time it did not get saved as a memory — you can add it with the Memory button.）', // 要求记住但模型没写标记时的提示
-        memSavedByApp: '（Saved it to memory from what you typed.）', // 模型没写标记、由客户端替你记下时的说明
-        memNothing: '（Nothing stable to remember in that — tell me a preference and I will save it.）', // 语义解析判断这句话没有偏好时的说明
-        memOnlyTag: 'Noted.', // 整句只剩标记时的兜底
-        memRecall: 'I still remember {count} preferences about you.', // 打开有记忆的对话面板时的回顾
       },
       zh: {
         label: 'DeepSeek 大肥鱼娘',
@@ -500,12 +429,12 @@ window.__ModuleLoader__.load({
         anEmptyHint: '这个筛选下还没有记录到 token 用量。', // 该筛选下没有用量
         anStale: '展示的是上次保存的读数。', // 旧读数
         tkIdleBubble: '空闲播报', // 空闲气泡里的标签
-        tkIdleBubbleHint: '右键我 → Token 用量，看完整统计', // 空闲气泡里的引导语：完整统计在右键菜单里，双击是对话
+        tkIdleBubbleHint: '右键我 → Token 用量，看完整统计', // 空闲气泡里的引导语：完整统计在右键菜单里
         tkIdleNoData: '今天还没有模型调用。', // 本日还没有用量
         tkAutoReport: '空闲播报', // 空闲播报开关标签
         tkAutoReportOn: '开启', // 空闲播报开启
         tkAutoReportOff: '关闭', // 空闲播报关闭
-        tkAutoReportHint: 'DSH 空闲时，最多每小时让大肥鱼冒一句 Token 用量小结；双击她可以看本日、本周、本月的完整统计。', // 空闲播报说明
+        tkAutoReportHint: 'DSH 空闲时，最多每小时让大肥鱼冒一句 Token 用量小结；右键她 → Token 用量可以看本日、本周、本月的完整统计。', // 空闲播报说明
         tkMenu: 'Token 用量', // Token 用量菜单项
         evMenuOn: '事件播报：开', // 事件播报开关：当前已开
         evMenuOff: '事件播报：关', // 事件播报开关：当前已关
@@ -611,61 +540,6 @@ window.__ModuleLoader__.load({
         ocSort: '用量排序', // 用量排序标签
         ocSortAsc: '升序', // 升序
         ocSortDesc: '降序', // 降序
-        chatTitle: '和大肥鱼说说话', // 对话面板标题
-        chatEmpty: '双击我随时开聊，想说点什么～', // 空会话提示
-        chatPlaceholder: '说点什么…（Enter 发送，Shift+Enter 换行）', // 输入框占位
-        chatSend: '发送', // 发送按钮
-        chatClose: '关闭对话', // 关闭按钮
-        chatClear: '清空对话', // 清空对话按钮
-        chatClearConfirm: '确认清空？', // 清空的二次确认提示
-        chatThinking: '正在想', // 等待回复占位
-        chatErrEmpty: '先写点什么吧。', // 空消息错误
-        chatErrRelay: '先去右键菜单配置一个中转站供应商吧。', // 未配置中转站
-        chatErrReply: '她没能回话', // 回复失败前缀
-        chatErrTimeout: '她想太久了，没能在限定时间内回话。', // 等待超时
-        chatErrPending: '她在等你先在应用里确认一下。', // 需要人工确认
-        chatErrBusy: '上一条还在等她回，先别急～', // 上一条还停在转圈：提示排队，别让界面以为没发出去
-        chatErrEmptyReply: '她这次没有说出文字。{detail}', // 空回复：带上轮次诊断，否则用户无从判断原因
-        chatSessionTitle: '大肥鱼对话', // 侧栏里宠物会话的标题
-        chatSessionBroken: '大肥鱼对话（出错轮次，可删）', // 出过错的会话：改名提醒用户可以直接删掉
-        chatUsedNow: '实际使用：', // 标题栏里实际路由的前缀
-        chatModelFailures: '这些供应商读取失败，已从列表隐藏：', // 目录里被过滤掉的供应商
-        chatUsingModel: '已选模型：', // 消息区横幅前缀
-        chatNoModel: '还没选模型，点标题栏的模型按钮选一个吧。', // 还没选模型时的横幅
-        chatGreeting: '嗨！大肥鱼在听着呢～', // 首条消息
-        chatModel: '模型', // 模型下拉标签
-        chatModelPick: '选择模型', // 模型选择弹窗标题
-        chatProvider: '供应商', // 级联一级：供应商
-        chatModelSearch: '检索模型…', // 模型检索占位
-        chatModelClear: '清空检索', // 清空检索
-        chatModelNoMatch: '没有匹配的模型', // 检索无结果
-        chatModelLoading: '正在读取模型…', // 读取模型列表
-        chatModelEmpty: '还没有可用的模型', // 没有可选模型
-        chatModelError: '读取模型失败', // 读取失败前缀
-        chatErrNoModel: '还没有可选模型，去设置里添加一个吧。', // 没有可选模型时的发送提示
-        memOpen: '记忆', // 面板标题栏的记忆按钮
-        memTitle: '她记得的你', // 记忆弹窗标题
-        memDesc: '只记你告诉过她的稳定偏好，已记 {count}/{max} 条，不记聊天内容；这些会随每条消息一起发出去，尽量写短。', // 弹窗说明
-        memRemember: '记住我的偏好', // 底部开关
-        memRememberHint: '开启后每条消息都会带上她记住的偏好；关掉后偏好不再发送也不再写入，已记住的条目会保留。', // 开关提示：关掉只停注入与写入，已记住的条目保留
-        memOff: '记忆已关', // 关掉记忆时标题栏上的小标
-        memOffHint: '偏好不会再发出去，也不会再写进记忆。', // 小标的提示
-        memEmpty: '还什么都没记住。跟她聊聊你的习惯，或者在这里手动加一条。', // 空列表
-        memKey: '键', // 键输入框占位
-        memText: '偏好', // 正文输入框占位
-        memAdd: '添加', // 添加按钮
-        memAddPlaceholder: '例如：回答尽量简短，先说结论。', // 新增行占位
-        memDelete: '忘掉这条', // 删除按钮
-        memSave: '保存', // 保存按钮
-        memSaved: '记住啦。', // 保存后的气泡
-        memSavedMany: '好几条都记住啦。', // 一次记下多条时的气泡
-        memRemembered: '（记下了。）', // 模型记下新偏好时追加在回复末尾
-        memKnown: '（这个我一直记着呢。）', // 模型确认已知时追加在回复末尾
-        memMissed: '（这次没写进记忆，可以先在「记忆」里手动加一条。）', // 要求记住但模型没写标记时的提示
-        memSavedByApp: '（这句已按你的原话记下了。）', // 模型没写标记、由客户端替你记下时的说明
-        memNothing: '（这句里没找到能长期记住的偏好，说一句具体的偏好我就记下。）', // 语义解析判断这句话没有偏好时的说明
-        memOnlyTag: '记住啦。', // 整句只剩标记时的兜底
-        memRecall: '我还记得关于你的 {count} 条偏好。', // 打开有记忆的对话面板时的回顾
       },
     };
 
@@ -854,78 +728,6 @@ window.__ModuleLoader__.load({
 .dspet-badge { position: absolute; top: 6px; right: 6px; width: 10px; height: 10px; border-radius: 50%; background: var(--dsw-alias-state-warn-primary, #d97706); box-shadow: 0 0 0 3px var(--dsw-alias-bg-layer-1, #ffffff); animation: dspet-badge-pulse 2s ease-in-out infinite; pointer-events: none; } /* 未查看变动提示点 */
 @keyframes dspet-badge-pulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.25); opacity: .75; } } /* 提示点呼吸 */
 @media (prefers-reduced-motion: reduce) { .dspet-badge { animation: none !important; } } /* 减少动态时静止 */
-.dspet-chat { position: fixed; z-index: 70; display: flex; flex-direction: column; width: 340px; max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); overflow: hidden; border-radius: 16px; background: var(--dsw-alias-bg-layer-1, #ffffff); color: var(--dsw-alias-label-primary, #1b1b1f); border: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, .12)); box-shadow: 0 18px 48px rgba(8, 12, 28, .26); pointer-events: auto; animation: dspet-pop .22s ease-out both; } /* 双击弹出、贴着宠物的小对话框 */
-.dspet-chat-header { display: flex; align-items: center; gap: 8px; padding: 10px 12px 8px; border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, .12)); } /* 标题行 */
-.dspet-chat-title { flex: 1; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; } /* 标题，过长省略 */
-.dspet-chat-close { width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--dsw-alias-label-secondary, #6b6b76); font: inherit; font-size: 16px; line-height: 24px; cursor: pointer; } /* 关闭按钮 */
-.dspet-chat-clear { display: flex; align-items: center; gap: 4px; height: 24px; padding: 0 6px; border: 0; border-radius: 6px; background: none; color: var(--dsw-alias-label-secondary, #6b6b76); font: inherit; font-size: 11px; cursor: pointer; } /* 清空按钮，平时只显示图标 */
-.dspet-chat-clear:hover:not(:disabled), .dspet-chat-clear:focus-visible { background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, .06)); color: var(--dsw-alias-label-primary, #1b1b1f); outline: none; } /* 悬停与聚焦 */
-.dspet-chat-clear.is-confirming { background: var(--dsw-alias-state-error-primary, #c62b2b); color: #ffffff; } /* 确认态用危险色区分，避免误点 */
-.dspet-chat-clear:disabled { opacity: .45; cursor: default; } /* 发送中禁用 */
-.dspet-chat-clear-icon { width: 14px; height: 14px; flex: none; } /* 垃圾桶图标 */
-.dspet-chat-clear-label { white-space: nowrap; } /* 确认文案不换行 */
-.dspet-chat-close:hover, .dspet-chat-close:focus-visible { background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, .06)); color: var(--dsw-alias-label-primary, #1b1b1f); outline: none; } /* 关闭按钮悬停与聚焦 */
-.dspet-chat-body { flex: 1 1 auto; min-height: 120px; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; } /* 可滚动的消息区 */
-.dspet-chat-empty { margin: 0; color: var(--dsw-alias-label-secondary, #6b6b76); font-size: 12px; line-height: 1.5; } /* 空会话提示 */
-.dspet-chat-msg { max-width: 86%; padding: 7px 10px; border-radius: 12px; font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; } /* 单条消息，保留换行 */
-.dspet-chat-msg-user { align-self: flex-end; background: var(--dsw-alias-brand-primary, #4d6bfe); color: #ffffff; border-bottom-right-radius: 4px; } /* 用户消息靠右 */
-.dspet-chat-msg-pet { align-self: flex-start; background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, .05)); border-bottom-left-radius: 4px; } /* 宠物消息靠左 */
-.dspet-chat-pending { color: var(--dsw-alias-label-secondary, #6b6b76); font-style: italic; } /* 等待回复的占位 */
-.dspet-chat-pending::after { content: '…'; } /* 占位省略号 */
-.dspet-chat-error { margin: 0; color: var(--dsw-alias-state-error-primary, #c62b2b); font-size: 12px; line-height: 1.45; } /* 发送失败提示 */
-.dspet-chat-form { display: flex; align-items: flex-end; gap: 6px; padding: 8px 12px 10px; border-top: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, .12)); } /* 输入行 */
-.dspet-chat-input { flex: 1; min-height: 32px; max-height: 120px; box-sizing: border-box; resize: none; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, .18)); background: var(--dsw-alias-bg-base, #ffffff); color: var(--dsw-alias-label-primary, #1b1b1f); font: inherit; font-size: 13px; line-height: 1.45; } /* 多行输入框 */
-.dspet-chat-model-btn { display: flex; align-items: center; gap: 4px; max-width: 150px; height: 24px; padding: 0 8px; border: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, .12)); border-radius: 999px; background: none; color: var(--dsw-alias-label-secondary, #6b6b76); font: inherit; font-size: 11px; cursor: pointer; } /* 标题栏模型按钮 */
-.dspet-chat-model-btn:hover:not(:disabled) { color: var(--dsw-alias-label-primary, #1b1b1f); border-color: var(--dsw-alias-border-l2, rgba(0, 0, 0, .2)); } /* 悬停态 */
-.dspet-chat-model-btn:disabled { opacity: .45; cursor: default; } /* 没有可用模型时禁用 */
-.dspet-chat-model-icon { flex: none; width: 12px; height: 12px; } /* 芯片图标 */
-.dspet-chat-model-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* 当前模型名，过长省略 */
-.dspet-chat-model-name-selected { min-width: 0; flex: 0 1 auto; } /* 选择名可缩，给右边的实际路由留位置 */
-.dspet-chat-model-used { flex: none; color: var(--dsw-alias-state-warning, #c26a00); font-weight: 600; } /* 实际路由与选择不一致时用警示色，一眼可见 */
-.dspet-chat-route { margin: 0 0 6px; padding: 4px 8px; border-radius: 6px; background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, .04)); color: var(--dsw-alias-label-secondary, #6b6b76); font-size: 11px; line-height: 1.5; word-break: break-all; } /* 已选模型全名横幅，长路由可换行 */
-.dspet-picker-failures { margin: 0 12px 8px; padding: 8px 10px; border-radius: 8px; background: var(--dsw-alias-state-error-secondary, rgba(220, 38, 38, .08)); color: var(--dsw-alias-state-error-primary, #b91c1c); font-size: 11px; line-height: 1.5; } /* 供应商读取失败提示块 */
-.dspet-picker-failures-title { margin: 0 0 4px; font-weight: 600; } /* 提示块标题 */
-.dspet-picker-failure { margin: 0; word-break: break-all; } /* 单个失败原因，长报错可换行 */
-.dspet-picker { position: fixed; inset: 0; z-index: 80; display: flex; flex-direction: column; box-sizing: border-box; width: 420px; max-width: calc(100vw - 24px); height: 320px; max-height: calc(100vh - 24px); margin: auto; overflow: hidden; border-radius: 14px; background: var(--dsw-alias-bg-overlay, #ffffff); color: var(--dsw-alias-label-primary, #1b1b1f); border: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, .12)); box-shadow: 0 18px 48px rgba(8, 12, 28, .3); pointer-events: auto; animation: dspet-pop .18s ease-out both; } /* 模型选择弹窗，居中盖在对话面板上；border-box 让 320px 含边框，overflow:hidden 把溢出交给内部滚动 */
-.dspet-picker-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px 8px; border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, .12)); } /* 弹窗标题行 */
-.dspet-picker-title { flex: 1; margin: 0; font-size: 13px; font-weight: 600; } /* 弹窗标题 */
-.dspet-picker-search { display: flex; align-items: center; gap: 6px; margin: 8px 12px; padding: 0 8px; height: 30px; border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, .18)); border-radius: 8px; background: var(--dsw-alias-bg-base, #ffffff); flex: none; } /* 检索行 */
-.dspet-picker-search:focus-within { border-color: var(--dsw-alias-brand-primary, #4d6bfe); } /* 聚焦时高亮边框 */
-.dspet-picker-search-icon { flex: none; width: 13px; height: 13px; color: var(--dsw-alias-label-secondary, #6b6b76); } /* 放大镜图标 */
-.dspet-picker-search-input { flex: 1; min-width: 0; height: 100%; border: 0; background: none; color: var(--dsw-alias-label-primary, #1b1b1f); font: inherit; font-size: 12px; outline: none; } /* 关键词输入框 */
-.dspet-picker-search-clear { flex: none; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, .06)); color: var(--dsw-alias-label-secondary, #6b6b76); font: inherit; font-size: 12px; line-height: 18px; cursor: pointer; } /* 清空按钮 */
-.dspet-picker-search-clear:hover { color: var(--dsw-alias-label-primary, #1b1b1f); } /* 清空按钮悬停 */
-.dspet-cascade { display: flex; flex: 1 1 auto; min-height: 120px; overflow: hidden; } /* 级联两列；min-height 保底，超出部分由每列滚动 */
-.dspet-cascade-col { flex: 1 1 0; min-width: 0; min-height: 0; max-height: 100%; margin: 0; padding: 4px; list-style: none; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; } /* 高度锁死在两列区域的剩余空间内并各自滚动，scrollbar-gutter 避免出现滚动条时抖动 */
-.dspet-cascade-models { border-left: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, .12)); } /* 二级列分隔线 */
-.dspet-cascade > .dspet-cascade-models:only-child { border-left: 0; } /* 检索模式下只有一列，去掉分隔线 */
-.dspet-cascade-item { display: flex; align-items: center; gap: 6px; width: 100%; padding: 7px 8px; border: 0; border-radius: 8px; background: none; color: var(--dsw-alias-label-primary, #1b1b1f); font: inherit; font-size: 12px; text-align: left; cursor: pointer; } /* 级联选项 */
-.dspet-cascade-item:hover, .dspet-cascade-item:focus-visible { background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, .06)); outline: none; } /* 悬停与聚焦 */
-.dspet-cascade-item.is-active { background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, .08)); font-weight: 600; } /* 当前展开的供应商 */
-.dspet-cascade-item.is-selected { color: var(--dsw-alias-brand-primary, #4d6bfe); } /* 当前选中的模型 */
-.dspet-cascade-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* 名称，过长省略 */
-.dspet-cascade-sub { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-secondary, #6b6b76); font-size: 10px; } /* 选项副标题 */
-.dspet-cascade-caret { flex: none; width: 12px; height: 12px; color: var(--dsw-alias-label-secondary, #6b6b76); } /* 级联箭头 */
-.dspet-cascade-check { flex: none; font-size: 12px; } /* 选中勾选 */
-.dspet-cascade-empty { padding: 14px 10px; color: var(--dsw-alias-label-secondary, #6b6b76); font-size: 12px; text-align: center; } /* 检索无结果提示 */
-@media (prefers-reduced-motion: reduce) { .dspet-picker { animation: none !important; } } /* 减少动态时直接出现 */
-.dspet-chat-input:focus { outline: none; border-color: var(--dsw-alias-brand-primary, #4d6bfe); } /* 输入框聚焦 */
-.dspet-chat-foot { display: flex; align-items: center; padding: 0 12px 9px; } /* 面板底部一行：记忆开关 */
-.dspet-chat-remember { display: inline-flex; align-items: center; gap: 6px; color: var(--dsw-alias-label-secondary, #6b6b76); font-size: 11px; line-height: 1.4; cursor: pointer; user-select: none; } /* 开关整行可点 */
-.dspet-chat-remember input { margin: 0; width: 13px; height: 13px; accent-color: var(--dsw-alias-brand-primary, #4d6bfe); } /* 勾选框与主题色一致 */
-.dspet-chat-memoff { flex: none; padding: 0 6px; border-radius: 999px; background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, .06)); color: var(--dsw-alias-label-secondary, #6b6b76); font-size: 10px; line-height: 18px; white-space: nowrap; } /* 记忆关闭时的小标 */
-.dspet-memory { width: 420px; display: flex; flex-direction: column; gap: 10px; overflow: hidden; } /* 记忆弹窗：固定宽度，列表内部滚动 */
-.dspet-memory-head { display: flex; align-items: center; gap: 8px; } /* 弹窗标题行 */
-.dspet-memory-head .dspet-dialog-title { flex: 1; margin: 0; } /* 标题占满剩余宽度，关闭按钮靠右 */
-.dspet-memory-desc { margin: 0; color: var(--dsw-alias-label-secondary, #6b6b76); font-size: 12px; line-height: 1.5; } /* 说明文字 */
-.dspet-memory-list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; max-height: min(46vh, 340px); overflow-y: auto; list-style: none; } /* 条目列表，超出滚动 */
-.dspet-memory-empty { padding: 10px 2px; color: var(--dsw-alias-label-secondary, #6b6b76); font-size: 12px; line-height: 1.5; } /* 空列表提示 */
-.dspet-memory-item, .dspet-memory-add { display: flex; align-items: center; gap: 6px; } /* 单条与新增行共用横向布局 */
-.dspet-memory-key { flex: none; width: 84px; height: 28px; box-sizing: border-box; padding: 0 6px; border: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, .12)); border-radius: 6px; background: var(--dsw-alias-bg-layer-1, #ffffff); color: var(--dsw-alias-label-secondary, #6b6b76); font: inherit; font-size: 11px; } /* 键输入框 */
-.dspet-memory-text { flex: 1; min-width: 0; height: 28px; box-sizing: border-box; padding: 0 8px; border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, .18)); border-radius: 6px; background: var(--dsw-alias-bg-base, #ffffff); color: var(--dsw-alias-label-primary, #1b1b1f); font: inherit; font-size: 12px; } /* 正文输入框 */
-.dspet-memory-key:focus, .dspet-memory-text:focus { outline: none; border-color: var(--dsw-alias-brand-primary, #4d6bfe); } /* 聚焦高亮 */
-.dspet-memory-actions { display: flex; justify-content: flex-end; } /* 底部操作靠右 */
-@media (prefers-reduced-motion: reduce) { .dspet-chat { animation: none !important; } } /* 减少动态时直接出现 */
 .dspet-monitor-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0; } /* 监控操作行 */
 .dspet-auto { display: flex; align-items: center; gap: 6px; margin-left: auto; color: var(--dsw-alias-label-secondary, #6b6b76); font-size: 12px; } /* 自动检查开关 */
 .dspet-auto .dspet-select { width: auto; height: 30px; padding: 0 8px; } /* 自动检查下拉宽度 */
@@ -1043,7 +845,7 @@ window.__ModuleLoader__.load({
 .dspet-root button, .dspet-root select, .dspet-root input, .dspet-root textarea { font: inherit; } /* 让控件继承界面字体，避免各控件字号不齐 */
 .dspet-root button, .dspet-modal button { border-radius: 8px; font: inherit; font-size: 13px; cursor: pointer; color: inherit; } /* 兜底：所有按钮先拿到插件的基础字体、圆角与光标，不再露出浏览器默认样式 */
 .dspet-root button:not(.dspet-btn-primary), .dspet-modal button:not(.dspet-btn-primary) { -webkit-appearance: none; appearance: none; } /* 兜底：非主按钮统一去掉浏览器默认外观，避免深色主题下露出浅色默认底 */
-.dspet-root button:not(.dspet-btn-primary):not(.dspet-menu-item):not(.dspet-cascade-item):not(.dspet-tab):not(.dspet-token-tab):not(.dspet-legend-item):not(.dspet-chat-close):not(.dspet-chat-clear):not(.dspet-chat-model-btn):not(.dspet-picker-search-clear), .dspet-modal button:not(.dspet-btn-primary):not(.dspet-menu-item):not(.dspet-cascade-item):not(.dspet-tab):not(.dspet-token-tab):not(.dspet-legend-item):not(.dspet-chat-close):not(.dspet-chat-clear):not(.dspet-chat-model-btn):not(.dspet-picker-search-clear) { background-color: var(--dsw-alias-bg-layer-1, #ffffff); border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, .18)); color: var(--dsw-alias-label-primary, #1b1b1f); } /* 兜底：剩下这些按钮统一成主题底 + 主题文字，防再出现白底白字 */
+.dspet-root button:not(.dspet-btn-primary):not(.dspet-menu-item):not(.dspet-tab):not(.dspet-token-tab):not(.dspet-legend-item), .dspet-modal button:not(.dspet-btn-primary):not(.dspet-menu-item):not(.dspet-tab):not(.dspet-token-tab):not(.dspet-legend-item) { background-color: var(--dsw-alias-bg-layer-1, #ffffff); border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, .18)); color: var(--dsw-alias-label-primary, #1b1b1f); } /* 兜底：剩下这些按钮统一成主题底 + 主题文字，防再出现白底白字 */
 .dspet-root button:disabled, .dspet-modal button:disabled { opacity: .55; cursor: default; } /* 禁用态统一压低不透明度，不再依赖各按钮自己声明 */
 `;
 
@@ -1055,197 +857,6 @@ window.__ModuleLoader__.load({
       const text = typeof DICTS.zh[key] === 'string' ? DICTS.zh[key] : null; // 内置中文文案
       if (text === null) return key; // 内置字典也没有就保留原键名，便于排查
       return applyParams(text, params); // 带占位替换
-    }
-    function isPlainObject(value) { // 判断是否为普通对象：记忆解析里反复要用
-      return typeof value === 'object' && value !== null && !Array.isArray(value); // 排除 null 与数组
-    }
-    function memoryText(value) { // 记忆正文压成单行并截断，避免换行破坏注入格式
-      if (typeof value !== 'string') return ''; // 非字符串一律视为空
-      const text = value.replace(/\s+/g, ' ').trim(); // 连续空白压成一个空格
-      return text.length > MEMORY_MAX_TEXT ? text.slice(0, MEMORY_MAX_TEXT) : text; // 超长截断
-    }
-    function memoryKey(value) { // 记忆键只保留小写字母、数字、下划线与连字符，才能安全嵌进标记
-      if (typeof value !== 'string') return ''; // 非字符串视为空
-      return value.toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, MEMORY_MAX_KEY); // 过滤后截断
-    }
-    function memoryFallbackKey(text) { // 键被过滤空时按正文生成稳定兜底键：中文键不能全挤到 note 上互相覆盖
-      const value = typeof text === 'string' ? text : ''; // 容忍非字符串
-      let hash = 5381; // djb2 初始值
-      for (let index = 0; index < value.length; index += 1) hash = ((hash * 33) ^ value.charCodeAt(index)) >>> 0; // 逐字符混入，正文变了键才会变
-      return 'note-' + hash.toString(36); // 同文覆盖、异文共存，且仍然只含安全字符
-    } // 结束兜底键
-    function normalizeMemoryItem(input, now) { // 校验并整理单条记忆，不合法时返回 null
-      if (!isPlainObject(input)) return null; // 非对象直接丢弃
-      const text = memoryText(input.text); // 规范化正文
-      if (text.length === 0) return null; // 没有正文的条目没有记忆价值
-      const key = memoryKey(input.key); // 规范化键
-      const at = typeof input.updatedAt === 'number' && Number.isFinite(input.updatedAt) ? input.updatedAt : now; // 缺失时间就用当前时间
-      const fallbackKey = text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, MEMORY_MAX_KEY) || memoryFallbackKey(text); // 模型没给键时用正文片段兜底；纯中文正文过滤为空时改用稳定哈希，免得不同偏好都叫 note 互相覆盖
-      return { key: key.length > 0 ? key : fallbackKey, text, updatedAt: Math.max(0, Math.min(now, at)), pinned: input.pinned === true }; // 不允许未来时间；pinned 表示用户亲手加的条目，注入时优先
-    }
-    function normalizeMemoryStore(input, now = Date.now()) { // 整理整份记忆：校验、去重、排序、截断、淘汰过期
-      const list = isPlainObject(input) && Array.isArray(input.items) ? input.items : []; // 只认 { items: [] } 结构
-      const byKey = new Map(); // 同键只留最新一条
-      for (const raw of list) { // 逐条整理
-        const item = normalizeMemoryItem(raw, now); // 单条校验
-        if (item === null) continue; // 丢弃非法条目
-        if (now - item.updatedAt > MEMORY_TTL_MS) continue; // 过期条目不再保留
-        const previous = byKey.get(item.key); // 已有同键
-        if (previous === undefined || previous.updatedAt <= item.updatedAt) byKey.set(item.key, item); // 后写入的更新就替换
-      }
-      const items = [...byKey.values()].sort((left, right) => right.updatedAt - left.updatedAt).slice(0, MEMORY_MAX_ITEMS); // 最近更新靠前并限制条数
-      return { version: 1, items }; // 带版本号的存储结构
-    }
-    function mergeMemory(store, incoming, now = Date.now()) { // 把若干新记忆合并进存储，同时告诉调用方「是否真的变多」
-      const base = normalizeMemoryStore(store, now); // 先整理旧数据
-      const list = Array.isArray(incoming) ? incoming : []; // 容忍非数组输入
-      const byKey = new Map(base.items.map((item) => [item.key, item])); // 按键入表
-      let changed = false; // 是否有新的或有改动的条目
-      for (const raw of list) { // 逐条合并
-        const item = normalizeMemoryItem(raw, now); // 单条校验
-        if (item === null) continue; // 丢弃空条目
-        const previous = byKey.get(item.key); // 同键旧值
-        if (previous === undefined || previous.text !== item.text) changed = true; // 新键或改了说法才算有变化
-        byKey.set(item.key, { ...item, updatedAt: now }); // 同键覆盖并刷新时间
-      }
-      const items = [...byKey.values()].sort((left, right) => right.updatedAt - left.updatedAt).slice(0, MEMORY_MAX_ITEMS); // 超限时挤掉最旧的
-      return { store: { version: 1, items }, changed }; // 结束合并
-    }
-    function removeMemory(store, key, now = Date.now()) { // 删掉一条记忆
-      const base = normalizeMemoryStore(store, now); // 整理旧数据
-      return { version: 1, items: base.items.filter((item) => item.key !== memoryKey(key)) }; // 按规范化后的键过滤
-    }
-    function findMemoryMarks(text) { // 定位 [memory:{...}] 片段：按引号与花括号配平，正文里带方括号也不会跑偏
-      const OPEN = 123; // 左花括号的码点：这里用码点比较，函数体里就不出现裸花括号字面量，测试的切片器才切得准
-      const CLOSE = 125; // 右花括号的码点
-      const QUOTE = 34; // 双引号的码点
-      const BACKSLASH = 92; // 反斜杠的码点
-      const marks = []; // 命中的片段
-      let cursor = 0; // 当前扫描位置
-      while (cursor < text.length) { // 逐个起点查找
-        const start = text.indexOf(MEMORY_MARK_OPEN, cursor); // 标记开头
-        if (start < 0) break; // 没有更多标记
-        const braceStart = text.indexOf(String.fromCharCode(OPEN), start); // JSON 对象的起点
-        if (braceStart < 0) break; // 没有对象就结束扫描
-        let depth = 0; // 花括号深度
-        let inString = false; // 是否在字符串里
-        let escaped = false; // 上一个字符是否是转义
-        let end = -1; // 对象闭合位置
-        for (let i = braceStart; i < text.length; i += 1) { // 逐字符配平
-          const code = text.charCodeAt(i); // 当前字符码点
-          if (escaped) { escaped = false; continue; } // 转义后的字符直接跳过
-          if (code === BACKSLASH && inString) { escaped = true; continue; } // 字符串里的转义序列
-          if (code === QUOTE) { inString = !inString; continue; } // 进出字符串
-          if (inString) continue; // 字符串里的括号不参与配平
-          if (code === OPEN) { depth += 1; continue; } // 进入一层
-          if (code !== CLOSE) continue; // 只关心括号
-          depth -= 1; // 退出一层
-          if (depth === 0) { end = i; break; } // 回到最外层就是对象结尾
-        } // 结束配平
-        if (end < 0) { // 对象都没闭合：模型输出被截断时，从标记开头到结尾整段都是坏标记
-          marks.push({ start, end: text.length - 1, json: '', complete: false }); // 半截 JSON 不能留在气泡里，也不能当成正文
-          break; // 后面不会再有可信的标记了
-        } // 结束截断处理
-        const close = text.indexOf(']', end + 1); // 标记的收尾方括号
-        marks.push({ start, end: close < 0 ? end : close, json: text.slice(braceStart, end + 1), complete: close >= 0 }); // 收尾括号缺失时先删掉半截，别让残骸留在正文里
-        if (close < 0) break; // 没有收尾方括号就结束扫描
-        cursor = close + 1; // 从标记之后继续找
-      } // 结束扫描
-      return marks; // 返回全部命中
-    } // 结束标记定位
-    function extractMemory(store, text, now = Date.now()) { // 从模型回复里剥掉记忆标记，并把条目写回存储
-      const reply = typeof text === 'string' ? text : ''; // 容忍非字符串
-      const marks = findMemoryMarks(reply); // 先定位全部标记，正文里有方括号也不会漏
-      const found = []; // 收集到的记忆
-      let dropped = 0; // 写了标记但没解析出来的条数，用于给用户一句提示
-      for (const mark of marks) { // 逐个解析
-        if (mark.complete !== true) { dropped += 1; continue; } // 标记被截断（少了收尾方括号）等于没记上
-        try { // 坏 JSON 不能让整句回复失败
-          const parsed = JSON.parse(mark.json); // 标记里是单行 JSON
-          const body = memoryText(parsed?.text); // 正文先取出来，键的兜底要按正文生成
-          const key = memoryKey(parsed?.key) || memoryFallbackKey(body); // 没给合法键时用正文哈希：不同偏好不会都变成 note 互相覆盖
-          if (body.length > 0) found.push({ key, text: body, updatedAt: now }); // 有正文才算一条记忆
-          else dropped += 1; // 只有键没有正文，等于没记住
-        } catch (error) { dropped += 1; } // 解析失败只做提示，标记照样删掉
-      } // 结束解析
-      let cleaned = reply; // 从原文里逐段删掉标记
-      for (let i = marks.length - 1; i >= 0; i -= 1) cleaned = cleaned.slice(0, marks[i].start) + cleaned.slice(marks[i].end + 1); // 从后往前删，前面的下标不会失效
-      cleaned = cleaned.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').replace(/\n{2,}/, '\n').trim(); // 标记占了一整行，留下的空行收回一个换行
-      const merged = mergeMemory(store, found, now); // 合并进记忆
-      return { text: cleaned, keys: found, dropped, store: merged.store, changed: merged.changed }; // 剥干净的正文、新存储与丢弃条数
-    }
-    function memoryItemsFor(store, now = Date.now(), pinnedOnly = false) { // 取要注入的条目：默认按最近更新；pinnedOnly 时先放必记条目，剩余名额再补最近的
-      const all = normalizeMemoryStore(store, now).items; // 整理后的全部条目
-      if (!pinnedOnly) return all.slice(0, MEMORY_INJECT_PER_TURN); // 默认只看最近的若干条
-      const pinned = all.filter((item) => item.pinned === true); // 用户亲手加的那几条：不在乎先后，必须带上
-      const rest = all.filter((item) => item.pinned !== true).slice(0, Math.max(0, MEMORY_INJECT_PER_TURN - pinned.length)); // 剩余名额给自动记住的
-      return [...pinned, ...rest]; // 必记在前，模型第一眼就能看到
-    }
-    function renderMemoryRules(requireWrite = false) { // 只拼「怎么写记忆」的说明；没有任何条目时也要带上，否则她永远学不会记
-      return [
-        requireWrite ? '【本轮必须执行】用户要求你记住某个偏好：在回答的最后单独起一行输出记忆标记，不要只是口头答应。' : '（本轮不需要写记忆标记，除非用户明确更正或确认了新的稳定偏好。）', // 把「写不写」说成本轮可直接执行的指令，而不是背景设定
-        '你在维护一份关于用户的长期偏好记忆（称呼、回答风格、习惯等），它会在以后的对话里一直生效。', // 说清记忆是什么
-        '这些是你已经记住的偏好，回答时自然遵守，不要逐条复述给用户听。', // 避免模型把清单念一遍
-        '用户明确更正某条时，用同样的键整体替换；确认了新的稳定偏好时新增一条。', // 写入规则
-        '标记格式：回答最后单独一行输出 [memory:{"key":"英文短键","text":"偏好原文"}]，正文里不要提到记忆或标记。', // 标记格式，平时不占用用户的视野
-        '没有得到用户的明确更正就不要改写已有的条目；用户的原话是唯一依据。', // 防止她按自己的口气瞎编偏好
-      ].join('\n'); // 换行拼接
-    }
-    function hasCjk(text) { // 是否含中日文：记忆标记里的中文说明，英文用户那段规则留着，中英文都看得懂
-      return /[\u3400-\u9fff\uf900-\ufaff]/.test(typeof text === 'string' ? text : ''); // 只按字符范围判断
-    }
-    const INTENT_KEYS = ['salutation', 'reply-style', 'tone', 'habits', 'topics', 'language']; // 语义解析允许的键：称呼、回答风格、语气、习惯、话题、语言
-    const INTENT_KEY_LABELS = { salutation: '称呼', 'reply-style': '回答风格', tone: '语气', habits: '习惯', topics: '偏好话题', language: '语言' }; // 每个键的中文说明，拼提示词与校验共用一份
-    function buildIntentPrompt(utterance) { // 构造语义解析请求：让另一个实例只做「理解这句话」这件事
-      return [
-        '你是语义解析器，只做一件事：理解用户这句话里有没有值得长期记住的偏好。不要寒暄，不要说别的。',
-        '严格只输出一行 JSON：{"remember":true|false,"key":"英文短键","text":"偏好原文"}',
-        '判断标准：用户可以要求你记住某件事（以后叫我 X、以后回答简短点），也可以顺带说出一个稳定偏好（我偏好用中文回答）。',
-        '「remember」为 false 时 key 与 text 都留空；不要把一次性的请求、问题、闲聊当成偏好。',
-        `可用键：${INTENT_KEYS.map((key) => `${key}（${INTENT_KEY_LABELS[key]}）`).join('、')}。`, // 与校验同一份清单，改键不会再漏改提示词
-        `用户这句话：${utterance}`,
-      ].join('\n'); // 换行拼接
-    } // 结束提示词构造
-    function parseIntent(text) { // 从解析器的输出里取出 JSON；失败返回 null
-      const raw = typeof text === 'string' ? text.trim() : ''; // 容忍非字符串
-      if (raw.length === 0) return null; // 空输出就当没解析出来
-      const match = /\{[^{}]*"remember"[^{}]*\}/.exec(raw); // 允许模型在 JSON 前后带点废话，只抓那一个对象
-      if (match === null) return null; // 没找到对象
-      try { // 解析失败不能让整轮失败
-        const parsed = JSON.parse(match[0]); // 拿到结构
-        if (parsed?.remember !== true) return { remember: false }; // 明确说没偏好
-        const rawKey = memoryKey(parsed.key); // 键必须规范化，中文或符号会被清空
-        const text = memoryText(parsed.text); // 正文同理
-        if (text.length === 0) return null; // 只有正文是硬要求：没有正文就等于没解析出偏好
-        const key = rawKey.length > 0 && INTENT_KEYS.includes(rawKey) ? rawKey : memoryFallbackKey(text); // 键为空、中文或不在清单里时按正文生成稳定键：保留 remember:true，也不再让不同偏好挤进同一条
-        return { remember: true, key, text }; // 解析成功
-      } catch (error) { return null; } // 坏 JSON 当作没解析成功
-    }
-    function memoryFromUtterance(text) { // 从「叫我 X」这类原话里直接抽一条称呼记忆；抽不到返回 null
-      const value = typeof text === 'string' ? text : ''; // 容忍非字符串
-      if (!/称呼|称我|叫我|喊我|叫|喊|call me/i.test(value)) return null; // 必须先有「叫/称呼」语境，免得把普通句子误当称呼
-      const patterns = [ // 常见说法，按顺序尝试
-        /(?:称呼|称|叫|喊)我(?:为|作)?\s*[「“"『'']?([^\s，。！？,.!?」”"』'']{1,20})/, // 叫我 X / 称我为 X / 称呼我 X
-        /(?:称呼|称|叫|喊)(?:为|作)\s*[「“"『'']?([^\s，。！？,.!?」”"』'']{1,20})/, // 不带「我」的「称用户为 X」
-        /\bcall me\s+[「“"']?([^\s,.;!?」”"']{1,20})/i, // 英文 call me X
-      ]; // 结束模式表
-      for (const pattern of patterns) { // 逐个尝试
-        const match = pattern.exec(value); // 找第一个命中
-        const name = match === null ? '' : memoryText(match[1]); // 取出称呼并规范化
-        if (name.length > 0) return { key: 'salutation', text: `称呼用户为「${name}」`, updatedAt: Date.now() }; // 统一键，改口会覆盖旧称呼
-      } // 结束尝试
-      return null; // 没有能提取的称呼
-    }
-    function isRememberRequest(text) { // 这句话是不是在要求「记住」什么
-      const value = typeof text === 'string' ? text : ''; // 容忍非字符串
-      if (/记住|记得|记一下|记下|记着|称呼我|叫我|别忘|以后要|以后叫|从此叫/.test(value)) return true; // 中文：整句里出现这些词就算，不必长得像问句
-      return /\bremember\b|\bcall me\b|\bnickname\b/i.test(value); // 英文常见说法；宁可多算一次提示，也别出现「嘴上答应、记忆为空」
-    }
-    function renderMemory(store, now = Date.now(), pinnedOnly = false, requireWrite = false) { // 拼成注入模型上下文的文本；requireWrite 时把「本轮必须写标记」加成硬指令
-      const items = memoryItemsFor(store, now, pinnedOnly); // 本轮要注入的条目
-      const lines = items.length > 0 ? items.map((item, index) => `${index + 1}. [${item.key}] ${item.text}`) : ['（暂时还没有记住任何偏好。）']; // 条目或空清单说明
-      const cjkNote = items.some((item) => hasCjk(item.text)) ? ['标记里的 key 用英文短词、text 用中文原文，例如：[memory:{"key":"salutation","text":"称呼用户为「亲爱的用户」"}]'] : []; // 中文记忆给一个中文例子，模型更容易照着写
-      return ['【大肥鱼对用户偏好的记忆】', ...lines, renderMemoryRules(requireWrite), ...cjkNote].join('\n'); // 标题 + 条目 + 规则 + 中文示例
     }
 
     function formatVolume(value) { // 把 token 数写成「128.3 万 / 1.2 亿」这种好读的量级
@@ -1471,302 +1082,9 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function ModelPickerDialog(props) { // 模型选择弹窗：一级供应商、二级模型，左侧选择即时生效
-      const t = props.t; // 复用翻译函数
-      const initial = props.groups.find((group) => group.models.some((model) => model.key === props.selectedKey)); // 当前选择所在的供应商
-      const [providerId, setProviderId] = React.useState(initial === undefined ? (props.groups[0]?.id ?? '') : initial.id); // 当前展开的供应商
-      React.useEffect(() => { // 每次打开都重新定位到当前模型：以前只在挂载时算一次，切过模型后再打开会停在别处，像是没切成功
-        const owner = props.groups.find((group) => group.models.some((model) => model.key === props.selectedKey)); // 当前选择所在的供应商
-        if (owner !== undefined) setProviderId(owner.id); // 定位过去
-      }, [props.selectedKey]); // 选择变化时同步
-      const group = props.groups.find((item) => item.id === providerId) ?? props.groups[0] ?? null; // 当前供应商分组
-      const [query, setQuery] = React.useState(''); // 检索关键词
-      const inputRef = React.useRef(null); // 检索框，用于打开时聚焦
-      const keyword = query.trim().toLowerCase(); // 归一化关键词
-      const searching = keyword.length > 0; // 有关键词就进入跨供应商检索
-      const matches = searching ? props.groups.flatMap((item) => item.models.filter((model) => (model.model + ' ' + model.label).toLowerCase().includes(keyword)).map((model) => ({ ...model, groupName: item.name }))) : []; // 跨供应商展开匹配结果
-      const modelCount = props.groups.reduce((sum, item) => sum + item.models.length, 0); // 模型总数，用于空结果提示
-
-      React.useEffect(() => { if (inputRef.current !== null) inputRef.current.focus(); }, []); // 打开即聚焦检索框
-
-      const onSearchKeyDown = (event) => { // 检索框按键
-        if (event.key === 'Enter' && matches.length > 0) { event.preventDefault(); props.onPick(matches[0].key); return; } // 回车直接选中第一条匹配
-        if (event.key === 'Escape' && searching) { event.preventDefault(); event.stopPropagation(); setQuery(''); } // 先清空关键词，再按一次才关弹窗
-      }; // 结束检索框按键
-
-      return h(
-        'div',
-        { ref: props.shellRef, className: 'dspet-picker', role: 'dialog', 'aria-label': t('chatModelPick') }, // 弹窗本体；DOM 引用交由面板统一判断内外
-        h('div', { className: 'dspet-picker-head' }, h('h3', { className: 'dspet-picker-title' }, t('chatModelPick')), h('button', { type: 'button', className: 'dspet-chat-close', 'aria-label': t('ocClose'), title: t('ocClose'), onClick: props.onClose }, '×')), // 弹窗标题行
-        props.failures.length > 0 ? h('div', { className: 'dspet-picker-failures', role: 'alert' }, // 有供应商没读出来就置顶说明，否则它会像不存在一样从列表里消失
-          h('p', { className: 'dspet-picker-failures-title' }, t('chatModelFailures')), // 标题
-          props.failures.map((item) => h('p', { key: item.id, className: 'dspet-picker-failure' }, `${item.id}：${item.message}`)), // 逐条列出 id 与原因
-        ) : null,
-        h('div', { className: 'dspet-picker-search' }, // 检索行
-          h('svg', { className: 'dspet-picker-search-icon', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', 'aria-hidden': true }, h('circle', { cx: 11, cy: 11, r: 7 }), h('path', { d: 'M20 20l-3.5-3.5' })), // 放大镜图标
-          h('input', { ref: inputRef, type: 'text', className: 'dspet-picker-search-input', value: query, placeholder: t('chatModelSearch'), 'aria-label': t('chatModelSearch'), onChange: (event) => setQuery(event.target.value), onKeyDown: onSearchKeyDown }), // 关键词输入
-          query.length > 0 ? h('button', { type: 'button', className: 'dspet-picker-search-clear', 'aria-label': t('chatModelClear'), title: t('chatModelClear'), onClick: () => setQuery('') }, '×') : null, // 清空关键词
-        ), // 结束检索行
-        searching ? h('div', { className: 'dspet-cascade' }, // 检索模式：单列平铺全部匹配
-          h('ul', { className: 'dspet-cascade-col dspet-cascade-models', role: 'listbox', 'aria-label': t('chatModel') }, // 结果列表
-            matches.length === 0 ? h('li', { className: 'dspet-cascade-empty' }, `${t('chatModelNoMatch')}（${modelCount}）`) : null, // 无匹配提示，顺带给出总数
-            matches.map((model) => h('li', { key: model.key }, // 单个匹配项
-              h('button', { type: 'button', className: 'dspet-cascade-item' + (model.key === props.selectedKey ? ' is-selected' : ''), role: 'option', 'aria-selected': model.key === props.selectedKey, onClick: () => props.onPick(model.key), title: model.label }, // 点击即选中并关闭
-                h('span', { className: 'dspet-cascade-name' }, model.model), // 模型 ID
-                h('span', { className: 'dspet-cascade-sub' }, model.groupName), // 跨供应商检索时标出来源
-                model.key === props.selectedKey ? h('span', { className: 'dspet-cascade-check', 'aria-hidden': true }, '✓') : null, // 当前选择标记
-              ), // 结束匹配项
-            )), // 结束结果列表
-          ), // 结束结果列
-        ) : h('div', { className: 'dspet-cascade' }, // 两级级联主体
-          h('ul', { className: 'dspet-cascade-col dspet-cascade-providers', role: 'listbox', 'aria-label': t('chatProvider') }, // 一级：供应商
-            props.groups.map((item) => h('li', { key: item.id }, // 单个供应商
-              h('button', { type: 'button', className: 'dspet-cascade-item' + (item.id === group?.id ? ' is-active' : ''), role: 'option', 'aria-selected': item.id === group?.id, onClick: () => setProviderId(item.id), title: item.name }, // 点击切换二级内容
-                h('span', { className: 'dspet-cascade-name' }, item.name), // 供应商名
-                h('svg', { className: 'dspet-cascade-caret', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', 'aria-hidden': true }, h('path', { d: 'M9 6l6 6-6 6' })), // 级联箭头，表示还有下一级
-              ), // 结束供应商按钮
-            )), // 结束供应商列表
-          ), // 结束一级列
-          h('ul', { className: 'dspet-cascade-col dspet-cascade-models', role: 'listbox', 'aria-label': t('chatModel') }, // 二级：模型
-            (group?.models ?? []).map((model) => h('li', { key: model.key }, // 单个模型
-              h('button', { type: 'button', className: 'dspet-cascade-item' + (model.key === props.selectedKey ? ' is-selected' : ''), role: 'option', 'aria-selected': model.key === props.selectedKey, onClick: () => props.onPick(model.key), title: model.label }, // 点击即选中并关闭
-                h('span', { className: 'dspet-cascade-name' }, model.model), // 模型 ID
-                model.label !== model.model ? h('span', { className: 'dspet-cascade-sub' }, model.label) : null, // 带来源的完整标签
-                model.key === props.selectedKey ? h('span', { className: 'dspet-cascade-check', 'aria-hidden': true }, '✓') : null, // 当前选择标记
-              ), // 结束模型按钮
-            )), // 结束模型列表
-          ), // 结束二级列
-        ), // 结束级联主体
-      ); // 结束弹窗
-    } // 结束模型选择弹窗
-
-    function MemoryDialog(props) { // 记忆查看/编辑弹窗：用户随时能看她记住了什么，也能亲手改或删
-      const t = props.t; // 复用翻译函数
-      const [store, setStore] = React.useState(() => normalizeMemoryStore(props.initial)); // 正在编辑的副本，确认前不动真存储
-      const [draftKey, setDraftKey] = React.useState(''); // 新增条目的键，留空则用正文兜底
-      const [draftText, setDraftText] = React.useState(''); // 新增条目的正文
-      const update = (index, patch) => { // 就地改一条：改文本或改键都走这里
-        setStore((current) => ({ ...current, items: current.items.map((item, at) => (at === index ? { ...item, ...patch } : item)) })); // 只替换目标条目
-      }; // 结束就地修改
-      const drop = (index) => { // 删掉一条
-        setStore((current) => ({ ...current, items: current.items.filter((item, at) => at !== index) })); // 按位置过滤
-      }; // 结束删除
-      const add = () => { // 手动新增一条
-        const text = memoryText(draftText); // 正文规范化
-        if (text.length === 0) return; // 空正文不新增
-        const now = Date.now(); // 新条目时间
-        setStore((current) => mergeMemory(current, [{ key: draftKey, text, updatedAt: now }], now).store); // 同键就覆盖，避免重复
-        setDraftKey(''); // 清空输入
-        setDraftText(''); // 清空输入
-      }; // 结束新增
-      const dirty = JSON.stringify(store.items) !== JSON.stringify(normalizeMemoryStore(props.initial).items); // 只有真的改过才允许保存，避免无谓写盘
-
-      React.useEffect(() => { // 对话框要能直接输入：打开时把焦点交给新增行
-        const layer = props.shellRef.current; // 遮罩节点：由面板持有，挂载后就有值
-        const input = layer && typeof layer.querySelector === 'function' ? layer.querySelector('.dspet-memory-add input') : null; // 新增行第一个输入框
-        if (input !== null && typeof input.focus === 'function') input.focus(); // 省一次点击
-      }, []); // 只在挂载时聚焦
-
-      return h('div', { ref: props.shellRef, className: 'dspet-modal', role: 'presentation', onPointerDown: (event) => { event.stopPropagation(); if (event.target === event.currentTarget) props.onClose(); } }, // 与模型弹窗同一个套路：遮罩节点交给面板注册，点空白处才关闭；事件在这里截住，不再往上冒
-        h('div', { className: 'dspet-dialog dspet-memory', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('memTitle') }, // 弹窗本体
-          h('div', { className: 'dspet-memory-head' }, // 标题行，复用弹窗自带类名
-            h('h2', { className: 'dspet-dialog-title' }, t('memTitle')), // 标题
-            h('button', { type: 'button', className: 'dspet-chat-close', 'aria-label': t('ocClose'), title: t('ocClose'), onClick: props.onClose }, '×'), // 关闭按钮
-          ), // 结束标题行
-          h('p', { className: 'dspet-memory-desc' }, t('memDesc', { count: store.items.length, max: MEMORY_MAX_ITEMS })), // 说明：只记偏好、能改能删
-          h('ul', { className: 'dspet-memory-list' }, // 条目列表
-            store.items.length === 0 ? h('li', { className: 'dspet-memory-empty' }, t('memEmpty')) : null, // 空列表提示
-            store.items.map((item, index) => h('li', { key: item.key + ':' + index, className: 'dspet-memory-item' }, // 单条记忆
-              h('input', { className: 'dspet-memory-key', type: 'text', value: item.key, 'aria-label': t('memKey'), title: t('memKey'), onChange: (event) => update(index, { key: memoryKey(event.target.value) || item.key }) }), // 键：同键会互相覆盖
-              h('input', { className: 'dspet-memory-text', type: 'text', value: item.text, 'aria-label': t('memText'), title: item.text, onChange: (event) => update(index, { text: event.target.value.slice(0, MEMORY_MAX_TEXT) }) }), // 正文
-              h('button', { type: 'button', className: 'dspet-chat-clear', 'aria-label': t('memDelete'), title: t('memDelete'), onClick: () => drop(index) }, '×'), // 删除按钮：列表里点即删，点保存才真正生效
-            )), // 结束单条
-          ), // 结束列表
-          h('div', { className: 'dspet-memory-add' }, // 新增行
-            h('input', { className: 'dspet-memory-key', type: 'text', value: draftKey, placeholder: t('memKey'), 'aria-label': t('memKey'), onChange: (event) => setDraftKey(memoryKey(event.target.value)) }), // 新键
-            h('input', { className: 'dspet-memory-text', type: 'text', value: draftText, placeholder: t('memAddPlaceholder'), 'aria-label': t('memText'), onChange: (event) => setDraftText(event.target.value.slice(0, MEMORY_MAX_TEXT)), onKeyDown: (event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); add(); } } }), // 新正文，回车即添加
-            h('button', { type: 'button', className: 'dspet-btn', onClick: add, disabled: draftText.trim().length === 0 }, t('memAdd')), // 添加按钮
-          ), // 结束新增行
-          h('div', { className: 'dspet-memory-actions' }, // 底部操作
-            h('button', { type: 'button', className: 'dspet-btn dspet-btn-primary', onClick: () => props.onSave(normalizeMemoryStore(store)), disabled: !dirty }, t('memSave')), // 保存：把编辑结果写回
-          ), // 结束底部
-        ), // 结束弹窗本体
-      ); // 结束遮罩
-    } // 结束记忆弹窗
-
-    function ChatThread(props) { // 双击宠物弹出的对话面板：先只做交互，回复逻辑由宠物传入
-      const t = props.t; // 复用宠物传入的翻译函数
-      const closeRef = React.useRef(props.onClose); // 关闭回调的稳定引用，避免父组件重渲染时反复拆装监听
-      closeRef.current = props.onClose; // 每次渲染同步最新回调
-      const shellRef = React.useRef(null); // 面板本体，用于点外部关闭
-      const [pickerOpen, setPickerOpen] = React.useState(false); // 模型选择弹窗是否打开
-      const pickerCloseRef = React.useRef(() => setPickerOpen(false)); // 模型弹窗的关闭入口，供全局监听复用
-      const pickerOpenRef = React.useRef(pickerOpen); // 供挂载一次的全局监听读取弹窗是否打开
-      pickerOpenRef.current = pickerOpen; // 每次渲染同步
-      const pickerElRef = React.useRef(null); // 弹窗 DOM 节点，供面板的全局监听判断点击是否落在弹窗内
-      const [draft, setDraft] = React.useState(''); // 输入框草稿
-      const [sending, setSending] = React.useState(false); // 是否正在等回复
-      const [error, setError] = React.useState(''); // 发送或回复失败原因
-      const [confirmClear, setConfirmClear] = React.useState(false); // 清空按钮是否处于二次确认状态
-      const bodyRef = React.useRef(null); // 消息区，用于自动滚到底部
-      const inputRef = React.useRef(null); // 输入框，用于聚焦与回填草稿
-      const [catalog, setCatalog] = React.useState({ status: 'loading', groups: [], error: '' }); // 按供应商分组的可选模型目录
-      const [chosen, setChosen] = React.useState(() => { try { return window.localStorage.getItem(CHAT_MODEL_KEY) ?? ''; } catch (error) { return ''; } }); // 用户显式选过的模型键（provider::model）
-      const findModel = (key) => catalog.groups.flatMap((group) => group.models.map((model) => ({ ...model, groupId: group.id }))).find((model) => model.key === key) ?? null; // 按完整键在目录里找条目，并带上它真正所属的供应商分组
-      const selectedModel = findModel(chosen); // 存储里的选择是否仍然有效
-      const modelKey = selectedModel === null ? '' : chosen; // 只认有效选择，不再自动兜底成「目录第一个」，免得刷新后被悄悄换回官方模型
-      const current = selectedModel; // 当前选中的模型条目；null 时标题栏提示去选一个
-      const modelRef = React.useRef(current); // 发送时读取最新条目，避免闭包拿到旧选择
-      modelRef.current = current; // 每次渲染同步：直接用目录里的 provider/model，避免再从拼接键里拆
-      const persistModel = (key) => { // 选择落地：本地状态 + 存储 + 通知父组件立刻同步会话模型
-        setChosen(key); // 立即更新界面
-        try { window.localStorage.setItem(CHAT_MODEL_KEY, key); } catch (error) { /* 忽略存储失败 */ } // 记住选择
-        if (typeof props.onModelChange === 'function') props.onModelChange(findModel(key)); // 通知父组件，让「马上生效」不依赖下一次发送
-      }; // 结束选择落地
-      const [memoryOpen, setMemoryOpen] = React.useState(false); // 记忆弹窗是否打开
-      const memoryOpenRef = React.useRef(memoryOpen); // 供挂载一次的全局监听读取记忆弹窗状态
-      memoryOpenRef.current = memoryOpen; // 每次渲染同步
-      const memoryElRef = React.useRef(null); // 记忆弹窗的遮罩节点：与模型弹窗的 pickerElRef 同一个套路，全局点击判断必须认它，否则点弹窗内部会被当成「点外面」
-      const memory = normalizeMemoryStore(props.memory); // 直接用父组件传下来的记忆：复制成 state 的话只在挂载时读一次，写入后标题栏的条数就不会更新
-      const [remember, setRemember] = React.useState(() => { try { return window.localStorage.getItem(CHAT_REMEMBER_KEY) !== '0'; } catch (error) { return true; } }); // 「记住」开关，默认开；关掉后连记忆注入也停
-      const toggleRemember = () => { // 切换「记住」：关掉后新偏好不再写进记忆，已有条目原样保留
-        const next = !remember; // 目标状态
-        setRemember(next); // 立即更新勾选
-        try { window.localStorage.setItem(CHAT_REMEMBER_KEY, next ? '1' : '0'); } catch (error) { /* 忽略存储失败 */ } // 持久化
-      }; // 结束切换
-
-      React.useEffect(() => { // 打开面板时读取一次可选模型
-        let alive = true; // 卸载后不再写状态
-        Promise.resolve() // 同步异常也走同一收敛点
-          .then(() => props.loadModels()) // 由宠物侧负责调用远端目录
-          .then((groups) => { if (alive) setCatalog({ status: 'ready', groups, error: '' }); }) // 保存分组目录
-          .catch((cause) => { if (alive) setCatalog({ status: 'error', groups: [], error: cause instanceof Error ? cause.message : String(cause) }); }); // 记录失败原因
-        return () => { alive = false; }; // 卸载时标记
-      }, []); // 只在打开时读一次
-
-      // 不再自动把「目录第一个模型」写进存储：以前这一步会在你没选过时偷偷落成官方模型，日志上看起来就像「选了无效」
-
-
-      React.useEffect(() => { // 新消息到达时滚到底部
-        if (bodyRef.current !== null) bodyRef.current.scrollTop = bodyRef.current.scrollHeight; // 让最新一条可见
-      }, [props.messages, sending]); // 消息或等待状态变化时触发
-
-      React.useEffect(() => { // 打开即聚焦输入框
-        if (inputRef.current !== null) inputRef.current.focus(); // 省去一次点击
-      }, []); // 只在挂载时执行
-
-      React.useEffect(() => { // Escape 关闭，点面板外收起；模型弹窗打开时优先只关弹窗
-        const onKeyDown = (event) => { // 全局按键
-          if (event.key !== 'Escape') return; // 只处理 Escape
-          if (memoryOpenRef.current) { setMemoryOpen(false); return; } // 记忆弹窗盖在最上层，先只关它
-          if (pickerOpenRef.current) { pickerCloseRef.current(); return; } // 再关掉模型弹窗，面板留着
-          closeRef.current(); // 没有弹窗时才关对话面板
-        }; // 结束按键处理
-        const onPointerDown = (event) => { // 全局点击：用 event.target 判断，只在键盘/程序触发时才为 null
-          const inside = (layer) => layer !== null && typeof layer.contains === 'function' && layer.contains(event.target) === true; // 是否点在这个浮层内（自带事件冒泡的监听不会替我们 excludes 内部点击）
-          if (inside(shellRef.current) || inside(pickerElRef.current) || inside(memoryElRef.current)) return; // 面板与两个弹窗内部的点击都放行：捕获阶段比弹窗自己的 stopPropagation 先跑，这里不认弹窗节点的话点内部也会走「点外面」分支
-          if (memoryOpenRef.current) { setMemoryOpen(false); return; } // 记忆弹窗开着时点外面只收起它，面板留着
-          if (pickerOpenRef.current) { pickerCloseRef.current(); return; } // 再之外：先只收起模型弹窗
-          closeRef.current(); // 没有弹窗时关闭对话面板
-        }; // 结束点击处理
-        window.addEventListener('keydown', onKeyDown); // 监听全局按键
-        window.addEventListener('pointerdown', onPointerDown, true); // 捕获阶段判断外部点击
-        return () => { // 卸载时清理
-          window.removeEventListener('keydown', onKeyDown); // 移除按键监听
-          window.removeEventListener('pointerdown', onPointerDown, true); // 移除点击监听
-        }; // 结束清理
-      }, []); // 只在挂载时装一次，关闭一律走稳定引用
-
-      const sendingRef = React.useRef(false); // 同步的发送锁：state 要等下一次渲染才生效，同一次交互里连按回车会绕过它
-      const submit = () => { // 发送当前草稿
-        const text = draft.trim(); // 去掉首尾空白
-        if (sending || sendingRef.current) { setError(t('chatErrBusy')); return; } // 等回复期间不重复发送：连发几张一样的话会把桌宠会话搅乱，也是她回答出错不走时最伤上下文的地方
-        if (text.length === 0) { setError(t('chatErrEmpty')); return; } // 空消息不发送
-        if (modelRef.current.length === 0) { setError(t('chatErrNoModel')); return; } // 没有可选模型时不发送，避免把消息卡在界面上
-        setError(''); // 清掉旧错误
-        setDraft(''); // 立即清空输入框
-        setSending(true); // 进入等待状态
-        sendingRef.current = true; // 上锁，直到本轮真正收敛
-        Promise.resolve() // 同步异常也走同一个收敛点
-          .then(() => props.onSend(text, modelRef.current)) // 带着所选模型条目交给宠物侧处理回复：provider/model 必须与目录里完全一致
-          .catch((cause) => { // 回复失败
-            setError(`${t('chatErrReply')}：${cause instanceof Error ? cause.message : String(cause)}`); // 显示原因
-            setDraft((current) => current.length > 0 ? current : text); // 草稿为空时把原文还回去，方便重试
-          }) // 结束失败处理
-          .finally(() => { setSending(false); sendingRef.current = false; }); // 结束等待并解锁
-      }; // 结束发送
-
-      const onClearClick = () => { // 清空按钮：第一次点进入确认，再点一次才真正清空
-        if (!confirmClear) { setConfirmClear(true); return; } // 防止误点丢记录
-        setConfirmClear(false); // 退出确认状态
-        setError(''); // 清掉旧的错误提示
-        props.onClear(); // 交给宠物侧重置消息与会话
-      }; // 结束清空点击
-      const onInputKeyDown = (event) => { // 输入框按键
-        if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { // Enter 发送，输入法确认与 Shift+Enter 放行
-          event.preventDefault(); // 阻止在回车时换行或提交表单
-          event.stopPropagation(); // 别让上层浮层把回车当成自己的快捷键
-          submit(); // 发送
-        } // 结束发送分支
-      }; // 结束按键处理
-
-      if (props.anchor === null) return null; // 没有可用坐标时不渲染
-
-      return [
-        h(
-        'div',
-        { key: 'panel', ref: shellRef, className: 'dspet-chat', style: { right: props.anchor.right + 'px', bottom: props.anchor.bottom + 'px' }, role: 'dialog', 'aria-label': t('chatTitle') }, // 面板贴住宠物；外部点击由全局监听处理
-        h('div', { className: 'dspet-chat-header' }, // 标题行
-          h('h2', { className: 'dspet-chat-title' }, t('chatTitle')), // 标题
-          remember ? null : h('span', { className: 'dspet-chat-memoff', title: t('memOffHint') }, t('memOff')), // 关掉记忆时给个静态提示，免得用户困惑她怎么忽然失忆了
-          h('button', { type: 'button', className: 'dspet-chat-model-btn', 'aria-label': t('memOpen'), title: t('memOpen'), 'aria-haspopup': 'dialog', 'aria-expanded': memoryOpen, onClick: () => setMemoryOpen(true) }, // 记忆按钮：放在模型按钮左边
-            h('svg', { className: 'dspet-chat-model-icon', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', 'aria-hidden': true }, // 书本图标，表示记忆
-              h('path', { d: 'M4 5a2 2 0 0 1 2-2h5v16H6a2 2 0 0 0-2 2z' }), // 左半页
-              h('path', { d: 'M20 5a2 2 0 0 0-2-2h-5v16h5a2 2 0 0 1 2 2z' }), // 右半页
-            ), // 结束图标
-            h('span', { className: 'dspet-chat-model-name' }, `${t('memOpen')} ${memory.items.length}`), // 显示条数，用户一眼知道她记住了多少
-          ), // 结束记忆按钮
-          h('button', { type: 'button', className: 'dspet-chat-model-btn', 'aria-label': t('chatModel'), 'aria-haspopup': 'dialog', 'aria-expanded': pickerOpen, title: current === null ? t('chatModel') : `${current.provider}/${current.model}`, disabled: catalog.status !== 'ready' || catalog.groups.every((group) => group.models.length === 0), onClick: () => setPickerOpen(true) }, // 模型按钮，紧挨关闭按钮；悬停显示完整路由，目录全空时才禁用
-            h('svg', { className: 'dspet-chat-model-icon', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', 'aria-hidden': true }, // 芯片图标
-              h('rect', { x: 7, y: 7, width: 10, height: 10, rx: 2 }), // 芯片本体
-              h('path', { d: 'M10 2v3M14 2v3M10 19v3M14 19v3M2 10h3M2 14h3M19 10h3M19 14h3' }), // 引脚
-            ), // 结束图标
-            h('span', { className: 'dspet-chat-model-name dspet-chat-model-name-selected' }, current === null ? t('chatModelPick') : `${current.provider}/${current.model}`), // 选择器本身显示的仍是用户的选择；没选时明确提示去选，而不是悄悄显示一个别处来的模型
-            props.usedModel.length > 0 && props.usedModel !== modelKey ? h('span', { className: 'dspet-chat-model-name dspet-chat-model-used', title: `${t('chatUsedNow')} ${props.usedModel.split('::').join('/')}` }, `→ ${props.usedModel.split('::').join('/')}`) : null, // 实际用过的模型与选择不一致时直接显示出来，不再让人对着「deepseek-account」猜测
-          ), // 结束模型按钮
-          h('button', { type: 'button', className: 'dspet-chat-clear' + (confirmClear ? ' is-confirming' : ''), 'aria-label': confirmClear ? t('chatClearConfirm') : t('chatClear'), title: confirmClear ? t('chatClearConfirm') : t('chatClear'), disabled: sending, onClick: onClearClick, onBlur: () => setConfirmClear(false) }, // 清空按钮，发送中禁用；失焦自动取消确认
-            h('svg', { className: 'dspet-chat-clear-icon', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', 'aria-hidden': true }, // 垃圾桶图标
-              h('path', { d: 'M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13' }), // 桶身与提手
-            ), // 结束图标
-            confirmClear ? h('span', { className: 'dspet-chat-clear-label' }, t('chatClearConfirm')) : null, // 确认态显示文字，避免只靠图标难判断
-          ), // 结束清空按钮
-          h('button', { type: 'button', className: 'dspet-chat-close', 'aria-label': t('chatClose'), title: t('chatClose'), onClick: props.onClose }, '×'), // 关闭按钮
-        ), // 结束标题行
-        h('div', { ref: bodyRef, className: 'dspet-chat-body', role: 'log', 'aria-live': 'polite' }, // 消息区
-          h('p', { className: 'dspet-chat-route' }, current === null ? t('chatNoModel') : `${t('chatUsingModel')} ${current.provider}/${current.model}`), // 消息区顶部常驻显示所选的全名（不截断），是「我到底选中了谁」最直接的证据
-          props.messages.length === 0 ? h('p', { className: 'dspet-chat-empty' }, t('chatEmpty')) : null, // 空会话提示
-          props.messages.map((message) => h('div', { key: message.id, className: 'dspet-chat-msg ' + (message.role === 'user' ? 'dspet-chat-msg-user' : 'dspet-chat-msg-pet') }, message.text)), // 逐条消息
-          sending ? h('div', { className: 'dspet-chat-msg dspet-chat-msg-pet dspet-chat-pending' }, t('chatThinking')) : null, // 等待回复占位
-          error.length > 0 ? h('p', { className: 'dspet-chat-error' }, error) : null, // 错误提示
-        ), // 结束消息区
-        h('div', { className: 'dspet-chat-form' }, // 输入行
-          h('textarea', { ref: inputRef, className: 'dspet-chat-input', rows: 1, value: draft, placeholder: t('chatPlaceholder'), 'aria-label': t('chatPlaceholder'), onChange: (event) => setDraft(event.target.value), onKeyDown: onInputKeyDown }), // 多行输入框
-          h('button', { type: 'button', className: 'dspet-btn dspet-btn-primary', onClick: submit, disabled: sending }, t('chatSend')), // 发送按钮：样式全部来自 .dspet-btn-primary，不再挂没有定义的类名
-        ), // 结束输入行
-        h('div', { className: 'dspet-chat-foot' }, // 底部一行：记忆开关
-          h('label', { className: 'dspet-chat-remember', title: t('memRememberHint') }, // 点整行都能切换
-            h('input', { type: 'checkbox', checked: remember, onChange: toggleRemember }), // 勾选状态跟随本地存储
-            h('span', null, t('memRemember')), // 开关文案
-          ), // 结束记忆开关
-        ), // 结束底部一行
-        ), // 结束对话面板
-        pickerOpen ? h(ModelPickerDialog, { key: 'picker', shellRef: pickerElRef, t, groups: catalog.groups, failures: props.modelFailures ?? [], selectedKey: modelKey, onPick: (key) => { persistModel(key); setPickerOpen(false); }, onClose: () => setPickerOpen(false) }) : null, // 模型选择弹窗，与面板同级，不受面板 overflow 裁剪
-        memoryOpen ? h(MemoryDialog, { key: 'memory', shellRef: memoryElRef, t, initial: memory, onClose: () => setMemoryOpen(false), onSave: (next) => { props.onMemoryChange(next); setMemoryOpen(false); } }) : null, // 记忆弹窗：保存后写回父组件，由父组件持久化并提示
-      ]; // 返回数组：面板与弹窗是兄弟节点
-    } // 结束对话面板
 
     return {
-      inject: ['slots', 'locale', 'remote', 'remote.settings', 'remote.credentials', 'remote.llm', 'remote.session'], // 远端服务：设置、凭据、供应商目录与会话（宠物对话用）
+      inject: ['slots', 'locale', 'remote', 'remote.settings', 'remote.credentials', 'remote.llm'], // 远端服务：设置、凭据与供应商目录（中转站配置用）
       apply(ctx) {
         const localeTranslate = ctx.locale.bind(NS); // 语言包注册在下面几行，这里先拿到绑定函数
         const translate = (key, params) => { const text = localeTranslate(key, params); return typeof text === 'string' && text === key ? translateFallback(key, params) : text; }; // 兜底：语言包注册晚一拍或宿主没带当前语言时，改用内置字典，绝不再把键名露给用户
@@ -2599,33 +1917,13 @@ window.__ModuleLoader__.load({
           const [eventReport, setEventReport] = React.useState(() => { try { return window.localStorage.getItem(EVENT_REPORT_KEY) !== '0'; } catch (error) { return true; } }); // 事件播报开关，默认开
           const eventReportRef = React.useRef(eventReport); eventReportRef.current = eventReport; // 轮询回调里读最新开关，避免闭包拿到旧值
           const tokenUsageRef = React.useRef(null); // Token 统计面板的摘要句柄，面板开着时播报直接复用它的数据
-          const busyOverlaysRef = React.useRef(false); // 任一浮层或弹窗开着；赋值要等 chatOpen 声明之后，否则碰到暂时性死区会让组件崩掉
+          const busyOverlaysRef = React.useRef(false); // 任一浮层或弹窗开着；赋值放在所有面板状态声明之后，避免暂时性死区
           const [unseen, setUnseen] = React.useState(() => { try { return window.localStorage.getItem(OPENCODE_UNSEEN_KEY) === '1'; } catch (error) { return false; } }); // 未查看变动标记
           const [autoHours, setAutoHours] = React.useState(() => { try { const value = Number(window.localStorage.getItem(OPENCODE_AUTO_KEY)); return value === 6 || value === 24 ? value : 0; } catch (error) { return 0; } }); // 自动检查间隔
-          const [chatOpen, setChatOpen] = React.useState(false); // 对话面板是否打开
-          busyOverlaysRef.current = menu !== null || relayOpen || monitorOpen || usageOpen || tokenOpen || analysisOpen || chatOpen; // 每次渲染同步：所有浮层、弹窗与对话面板都关着才算空闲
-          function readMemory() { try { return normalizeMemoryStore(JSON.parse(window.localStorage.getItem(CHAT_MEMORY_KEY) ?? '{"items":[]}')); } catch (error) { return normalizeMemoryStore(null); } } // 从本地存储读出记忆，损坏时当空处理；用函数声明，state 初始化器在挂载时才会调用它
-          const [chatMemory, setChatMemory] = React.useState(readMemory); // 对话记忆，面板标题显示条数、弹窗里可编辑
-          const [chatUsed, setChatUsed] = React.useState(''); // 会话投影里最近一次真正用过的 provider::model，面板据此显示实际路由
-          const [chatModelFailures, setChatModelFailures] = React.useState([]); // 目录读取失败的供应商（id + 原因），用来解释某个供应商为什么在弹窗里消失
-          const [chatMessages, setChatMessages] = React.useState([]); // 对话消息，挂载后补一条问候
-          const [chatAnchor, setChatAnchor] = React.useState(null); // 对话面板的贴边坐标，null 表示未定位
-          const chatSeq = React.useRef(0); // 消息 id 计数，保证 key 稳定
-          const chatMessagesRef = React.useRef(chatMessages); // 消息列表的同步镜像，供异步回调读取最新值
-          chatMessagesRef.current = chatMessages; // 每次渲染后同步镜像
+          busyOverlaysRef.current = menu !== null || relayOpen || monitorOpen || usageOpen || tokenOpen || analysisOpen; // 每次渲染同步：所有浮层与弹窗都关着才算空闲
 
           const t = typeof props.t === 'function' ? props.t : translate;
 
-          React.useEffect(() => { // 挂载后补一句问候，放到 t 定义之后避免提前引用
-            const seeded = [{ id: 'greeting', role: 'pet', text: t('chatGreeting') }]; // 问候条目
-            chatMessagesRef.current = seeded; // 同步镜像，避免首条发送前镜像还是空的
-            setChatMessages((current) => current.length > 0 ? current : seeded); // 已有消息则保持不动，只补齐问候
-            if (chatMessagesRef.current.length <= 1 && readMemory().items.length > 0) { // 新面板且确实有记忆，就顺口回顾一句
-              const timer = setTimeout(() => showBubbleText(translate('memRecall', { count: readMemory().items.length }), 3200), 600); // 只在气泡里提示，不往对话里塞假消息
-              return () => clearTimeout(timer); // 卸载时取消
-            } // 结束回顾
-            return undefined; // 其它情况没有要清理的
-          }, []); // 只在挂载时执行一次
 
           const stopFrameLoop = () => { // 停掉 v4 帧表播放器
             if (animTimer.current !== null) {
@@ -2712,7 +2010,7 @@ window.__ModuleLoader__.load({
                 if (!payload?.ok) return; // 失败就这次不播
                 const lines = buildUsageSummary(payload, t); // 拼成短句
                 if (lines.length === 0) return; // 没内容不播
-                showBubbleValue({ text: `${t('tkIdleBubble')}\n${lines.slice(0, 2).join('\n')}\n\n${t('tkIdleBubbleHint')}` }, 15000); // 最多三行，保持简短；引导的是右键菜单，不是双击
+                showBubbleValue({ text: `${t('tkIdleBubble')}\n${lines.slice(0, 2).join('\n')}\n\n${t('tkIdleBubbleHint')}` }, 15000); // 最多三行，保持简短；引导的是右键菜单
               }) // 结束成功分支
               .catch(() => undefined); // 网络失败静默
           }; // 结束播报
@@ -2753,286 +2051,6 @@ window.__ModuleLoader__.load({
             if (!response.ok || !payload.ok) throw new Error(payload.error || `HTTP ${response.status}（请求地址 ${response.url || hostRoute(`${OPENCODE_ROUTE}/usage`)}）`); // 检查状态并带上实际地址便于排查
             return payload; // 返回给面板
           }; // 结束额度调用
-
-          const writeMemory = (next) => { // 写回本地存储并同步给界面
-            const clean = normalizeMemoryStore(next); // 写前再整理一次，保证存储里永远是好数据
-            try { window.localStorage.setItem(CHAT_MEMORY_KEY, JSON.stringify(clean)); } catch (error) { /* 存储满了也不能影响聊天 */ } // 持久化
-            setChatMemory(clean); // 面板上的条数立即更新
-            return clean; // 返回整理后的结果
-          }; // 结束写入
-          const sendChat = async (text, picked) => { // 发送一条对话：先把用户消息落到列表，再等回复；picked 是面板选中的模型条目
-            const id = 'chat-' + (chatSeq.current += 1); // 递增的稳定消息 id
-            const next = [...chatMessagesRef.current, { id, role: 'user', text }]; // 含本条的最新记录
-            chatMessagesRef.current = next; // 同步镜像，连续快速发送也不会丢上下文
-            setChatMessages(next); // 回显用户消息
-            const remembering = (() => { try { return window.localStorage.getItem(CHAT_REMEMBER_KEY) !== '0'; } catch (error) { return true; } })(); // 每次发送都读开关：关掉后本轮不注入、不解析、不落库，和标题栏的「记忆已关」一致
-            const askedToRemember = remembering && isRememberRequest(text); // 开关关掉时连解析请求都不发，省一次模型调用
-            const history = next.filter((message) => message.id !== 'greeting'); // 问候语不进模型上下文
-            let raw = ''; // 模型原文，可能还带着记忆标记
-            try { // 捕获回复失败
-              raw = await requestChatReply(history, picked, remembering, askedToRemember); // 先拿主回复；语义解析放到确认没写标记之后再发，避免两次 wait 抢同一条回复
-            } catch (cause) { // 回复失败
-              throw cause instanceof Error ? cause : new Error(String(cause)); // 归一成 Error 交给面板显示
-            } // 结束回复
-            const parsed = remembering ? extractMemory(readMemory(), raw) : { text: raw, keys: [], dropped: 0, changed: false }; // 剥掉标记；没带记忆的旧会话里出现的标记也只当正文处理
-            const fromReply = parsed.keys.length > 0; // 主回复自己写了标记：以它为准
-            let reply = parsed.text; // 剥干净的正文
-            let hinted = false; // 本次是否已经给过关于「记没记住」的说明
-            if (remembering && parsed.keys.length > 0) { // 主回复写了记忆标记：先把标记里的条目落库，整句只有标记时也不能丢
-              writeMemory(parsed.store); // 先落盘再拼回复，回一句「记住啦」才不是空话
-              if (parsed.changed) showBubble(parsed.keys.length > 1 ? 'memSavedMany' : 'memSaved', 2400); // 真记下新东西才冒泡，重复确认不打扰
-            } // 结束落库
-            if (remembering && parsed.keys.length > 0 && parsed.text.trim().length === 0) { // 整句只剩标记
-              reply = translate('memOnlyTag'); // 别让气泡变成空白
-              hinted = true; // 已经说明了，不再追加别的提示
-            } else if (remembering && parsed.keys.length > 0) { // 有值得说的记忆变化
-              reply += '\n\n' + translate(parsed.changed ? 'memRemembered' : 'memKnown'); // 告诉她这句是回应而不是本轮的正文
-              hinted = true; // 已经有记忆相关的说明
-            } // 结束记忆处理
-            if (remembering && !fromReply && askedToRemember) { // 主回复没写标记：再补一次语义解析，这次串行发送
-              let intent = null; // 语义解析结果：{ remember, key, text } 或 null
-              try { // 解析请求是尽力而为：失败也不能影响已经拿到的回复
-                intent = parseIntent(await requestChatReply(history, picked, false, false, buildIntentPrompt(text))); // 上一轮已经结束，wait 只会取到这一轮的 JSON，不会拿到主回复
-              } catch (error) { // 解析请求本身失败（超时、会话忙、没有模型）
-                intent = null; // 解析请求失败按没解析出来处理，不能把已经拿到的回复也丢掉
-              } // 结束解析请求
-              const semantic = intent !== null && intent.remember === true ? { key: intent.key, text: intent.text, updatedAt: Date.now() } : null; // 模型从语义上认定的偏好
-              if (semantic !== null) { // 模型从语义上判断这句话确实有偏好
-                const merged = mergeMemory(readMemory(), [semantic], Date.now()); // 按键合并：同键覆盖旧说法
-                writeMemory(merged.store); // 落盘
-                if (merged.changed) showBubble('memSaved', 2400); // 真记下新东西才冒泡
-                reply += '\n\n' + translate('memSavedByApp'); // 如实告诉她：这句系统替她记下了
-                hinted = true; // 已经说明过记忆去向
-              } else if (intent === null) { // 语义解析没拿到结果：退回只认称呼的兜底
-                const salvaged = memoryFromUtterance(text); // 用户这句原话就是唯一依据
-                if (salvaged !== null) { // 原话能用
-                  writeMemory({ items: [...readMemory().items, salvaged] }); // 直接写进记忆
-                  reply += '\n\n' + translate('memSavedByApp'); // 如实说明
-                  hinted = true; // 已经说明过记忆去向
-                  showBubble('memSaved', 2400); // 冒一句「记住啦」
-                } else { // 也没有能提取的
-                  reply += '\n\n' + translate('memMissed'); // 提示手动补
-                  hinted = true; // 已经给出「没记住」的提示
-                } // 结束称呼兜底
-              } else { // 语义解析明确判断这句话没有偏好
-                reply += '\n\n' + translate('memNothing'); // 如实说没找到可记的，不假装记住
-                hinted = true; // 已经给出说明
-              } // 结束语义分支
-            } // 结束漏记处理
-            if (remembering && !hinted && parsed.dropped > 0) { // 模型写了标记但没解析出来：明确说这次没记下
-              reply += '\n\n' + translate('memMissed'); // 别让用户以为已经记住
-            } // 结束丢弃提示
-            const answer = { id: 'reply-' + (chatSeq.current += 1), role: 'pet', text: reply }; // 宠物回复条目
-            chatMessagesRef.current = [...chatMessagesRef.current, answer]; // 镜像同步追加
-            setChatMessages(chatMessagesRef.current); // 渲染新回复
-            return reply; // 返回给面板，便于后续扩展
-          }; // 结束发送
-          const chatSessionRef = React.useRef(null); // 已确保存在的对话会话 id，避免每次发送都重新建会话
-          const chatRouteRef = React.useRef(''); // 当前会话绑定的 provider::model，模型一变就要换会话
-          const namedSessionRef = React.useRef(null); // 已命名过的会话 id，同一会话只改一次标题
-          const clearChat = () => { // 清空对话：界面消息与模型侧会话一起丢弃
-            const fresh = [{ id: 'greeting', role: 'pet', text: t('chatGreeting') }]; // 清空后重新从问候开始
-            setChatMemory(normalizeMemoryStore(null)); // 标题栏条数同步归零，不能显示着已经忘掉的条数
-            chatMessagesRef.current = fresh; // 同步镜像，避免异步回调读到旧列表
-            setChatMessages(fresh); // 立即刷新界面
-            chatSessionRef.current = null; // 丢弃已建立的会话，下次发送会新建一个空上下文
-            namedSessionRef.current = null; // 新会话要重新命名一次
-            chatRouteRef.current = ''; // 路由标记一起清掉，下次发送必然新建会话
-            try { window.localStorage.removeItem(CHAT_SESSION_KEY); window.localStorage.removeItem(CHAT_PRESET_KEY); window.localStorage.removeItem(CHAT_ROUTE_KEY); } catch (error) { /* 忽略存储失败 */ } // 忘掉旧会话身份、人设标记与路由，刷新页面也不会接回旧上下文
-            try { window.localStorage.setItem(CHAT_MEMORY_KEY, JSON.stringify(normalizeMemoryStore(null))); } catch (error) { /* 忽略存储失败 */ } // 清空对话等于重新认识：记忆一起清掉；这里不能调 writeMemory，它在更后面才定义
-          }; // 结束清空
-          const newChatSessionId = () => 'session-' + (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (ch) => { const rand = (Math.random() * 16) | 0; const value = ch === 'x' ? rand : (rand & 0x3) | 0x8; return value.toString(16); })); // 与 Host 一致的 session-<uuid> 格式，侧栏清理插件才认
-          const ensureChatSession = async (provider, model) => { // 准备一个专供宠物对话使用的会话
-            if (chatSessionRef.current !== null && chatRouteRef.current === provider + '::' + model) return { id: chatSessionRef.current, route: chatRouteRef.current }; // 模型没变就复用；以前这里只判断「有没有会话」，切换模型后仍沿用旧路由，是「切换模型没用」的根因
-            if (chatSessionRef.current !== null) await closeChatSession(chatSessionRef.current); // 模型换了就把旧会话作废：会话上烧录的模型与上下文都不能带进新路由
-            let sessionId = ''; // 复用的会话身份
-            try { sessionId = window.localStorage.getItem(CHAT_SESSION_KEY) ?? ''; } catch (error) { sessionId = ''; } // 读上次的身份
-            try { // 存储里的身份也只在该模型没变时复用，否则她换了模型还背着旧会话的烧录路由
-              const savedRoute = window.localStorage.getItem(CHAT_ROUTE_KEY) ?? ''; // 上次选模型时记下的路由
-              if (savedRoute !== provider + '::' + model) sessionId = ''; // 路由不一致：别接旧会话
-            } catch (error) { sessionId = ''; } // 读不到就当没有旧身份
-            try { if ((window.localStorage.getItem(CHAT_PRESET_KEY) ?? '') !== CHAT_PRESET_VERSION) sessionId = ''; } catch (error) { sessionId = ''; } // 人设版本变了就换新身份：旧会话没有记忆说明，也不会再带上记忆前缀
-            if (sessionId.length === 0) { // 没有可用身份时才新建
-              sessionId = newChatSessionId(); // 生成 session-<uuid>
-              const created = await ctx.remote.session.create({ sessionId, agentPreset: PET_PRESET_ID }); // 建会话并挂上桌宠人设
-              if (!created.ok) throw new Error(`${created.error.code}: ${created.error.message}`); // 建会话失败
-              sessionId = created.value?.sessionId ?? sessionId; // Host 可能返回规范化后的身份
-            } // 已有身份时不再 create：create 只复用空白会话，聊过的会被另起新会话，反而丢掉上下文
-            const id = sessionId; // 已有会话由 selectModel / prompt 自动恢复并带上历史
-            const selected = await ctx.remote.session.selectModel({ sessionId: id, provider, model }); // 把会话固定到面板里选的模型
-            if (!selected.ok) throw new Error(`${selected.error.code}: ${selected.error.message}`); // 选模型失败就终止，避免用错模型回答
-            const installed = selected.value?.selected; // Host 回执：真正装进会话的 provider/model，才是唯一可信的路由来源
-            const routed = typeof installed?.provider === 'string' && installed.provider.length > 0 ? `${installed.provider}::${installed.model}` : provider + '::' + model; // 回执缺失才退回请求值
-            try { // 记下身份、人设版本与实际生效的路由
-              window.localStorage.setItem(CHAT_SESSION_KEY, id); // 会话身份
-              window.localStorage.setItem(CHAT_PRESET_KEY, CHAT_PRESET_VERSION); // 人设版本
-              window.localStorage.setItem(CHAT_ROUTE_KEY, provider + '::' + model); // 请求用的路由，下次启动据此判断能否接回
-            } catch (error) { /* 忽略存储失败 */ } // 存储失败不影响本次对话
-            chatSessionRef.current = id; // 缓存
-            chatRouteRef.current = provider + '::' + model; // 记住这个会话绑的是哪条路由，切换模型时用来判断是否需要换会话
-            return { id, route: routed }; // 返回会话 id 与 Host 确认的模型路由
-          }; // 结束会话准备
-          const turnReason = (reason) => { // 把 wait 给的停止原因翻成人话：这是判断「她到底错误地停在哪一步」的第一手线索
-            if (reason === 'timeout') return '超时'; // 超过等待上限还没有任何停止信号
-            if (reason === 'input-required') return '等确认'; // 会话卡在需要人工确认的请求上
-            return '已结束'; // 正常走到静默也是这个原因
-          }; // 结束原因翻译
-          const turnFailure = (records) => { // 从本轮事件里找失败信号：她没说话时有九成是这一轮自己出错了
-            let failure = ''; // 最近的失败原因
-            for (const record of records) { // 逐条记录
-              const event = record?.event; // 事件本体
-              if (event?.type === 'turn/end') { // 一轮的收尾带上终止原因
-                const reason = event.data?.reason; // 终止原因对象
-                const message = typeof reason?.error?.message === 'string' ? reason.error.message : ''; // 真错误说明
-                const code = typeof reason?.error?.code === 'string' ? reason.error.code : ''; // 错误码
-                if (reason?.kind === 'error' && (message.length > 0 || code.length > 0)) failure = message.length > 0 ? message : code; // 报错
-                else if (reason?.kind === 'max-tokens') failure = '回复被长度上限截断'; // 输出太长，正文可能整块被算进思考
-                else if (reason?.kind === 'aborted') failure = '本轮被中断'; // 上游主动中止
-              } // 结束 turn/end 分支
-              if (event?.type === 'llm/retry') { // 模型请求重试往往伴随连接类故障
-                const error = event.data?.error; // 重试原因
-                if (typeof error?.message === 'string' && error.message.length > 0) failure = error.message; // 记下最后一次重试的原因
-              } // 结束 llm/retry 分支
-              if (event?.type === 'assistant/message') { // 助手消息本身也可能带中断标记
-                if (event.data?.interrupted === true && failure.length === 0) failure = '回复在生成中途被中断'; // 有中断却没有具体错误
-              } // 结束助手消息分支
-            } // 结束逐条
-            return failure; // 没有失败信号时为空串
-          }; // 结束失败提取
-          const describeTurn = (route, value, records, used) => { // 拼一句轮次诊断，接在错误提示后面；route 是 selectModel 回执，used 是投影里最近一次真正用过的模型
-            const reason = turnReason(value?.reason); // 停止原因
-            const failure = turnFailure(records); // 失败信号
-            return `（停止原因：${reason}${failure.length > 0 ? `；本轮报错：${failure}` : ''}${route.length > 0 ? `；已设定模型：${route}` : ''}${used.length > 0 ? `；实际请求模型：${used}${used === route ? '' : '（与设定不一致！）'}` : ''}）`; // 把设定与实际并排给出，不一致时直接标出来
-          }; // 结束诊断
-          const closeChatSession = async (sessionId) => { // 作废一个会话身份，下一次发送会建新会话
-            chatSessionRef.current = null; // 丢缓存
-            namedSessionRef.current = null; // 新会话要重新命名
-            try { window.localStorage.removeItem(CHAT_SESSION_KEY); window.localStorage.removeItem(CHAT_PRESET_KEY); } catch (error) { /* 忽略存储失败 */ } // 刷新页面也别接回旧上下文
-            try { await ctx.remote.session.rename({ sessionId, title: translate('chatSessionBroken') }); } catch (error) { /* 会话可能已不存在，忽略 */ } // 在侧栏标出来，方便用户手动删掉
-          }; // 结束作废
-          const drainChatSession = async (sessionId) => { // 发送前先等会话回到空闲：上一次失败留在队列里的回合会先被跑掉，导致拿不到本轮正文
-            for (let attempt = 0; attempt < 3; attempt += 1) { // 最多等三轮，避免卡死
-              const state = await ctx.remote.session.state({ sessionId }); // 读当前状态
-              if (!state.ok) return false; // 读不到状态就不拦着
-              if (state.value?.running !== true && !(state.value?.queue?.length > 0)) return true; // 已经空闲
-              const waited = await ctx.remote.session.wait({ sessionId, maxMessages: 1, timeoutMs: CHAT_DRAIN_TIMEOUT_MS }); // 等它自己跑完
-              if (!waited.ok) return false; // 等待失败同样不拦
-            } // 结束重试
-            return false; // 三轮之后还在忙
-          }; // 结束排空
-          const usedSelection = (projections) => { // 从会话投影里取最近一次真实请求用的模型：modelSelection.lastUsed 由 request/header 事件写入，是 Host 侧的事实
-            const selection = projections?.values?.modelSelection?.lastUsed ?? null; // 读取投影值
-            const provider = typeof selection?.provider === 'string' ? selection.provider : ''; // 供应商
-            const model = typeof selection?.model === 'string' ? selection.model : ''; // 模型 id
-            return provider.length > 0 && model.length > 0 ? `${provider}::${model}` : ''; // 拼成与面板一致的格式
-          }; // 结束投影读取
-          const readReply = async (sessionId, afterSeq, route) => { // 等待本轮结束并取出助手文本；route 用于诊断
-            const waited = await ctx.remote.session.wait({ sessionId, afterSeq, maxMessages: 1, timeoutMs: CHAT_REPLY_TIMEOUT_MS }); // 等到静默或超时
-            if (!waited.ok) throw new Error(`${waited.error.code}: ${waited.error.message}`); // 等待失败
-            const value = waited.value; // 等待结果
-            const records = Array.isArray(value?.output?.records) ? value.output.records : []; // 助手记录
-            let text = ''; // 拼出的正文
-            let seq = afterSeq; // 记录游标，便于下一次只取新内容
-            let thinking = false; // 是否只产出了思考过程：改推理档位的事故通常表现为这一种
-            for (const record of records) { // 逐条挑选助手消息
-              const event = record?.event; // 事件本体
-              if (event === undefined) continue; // 跳过异常记录
-              seq = Math.max(seq, typeof event.seq === 'number' ? event.seq : seq); // 推进游标
-              if (event.type !== 'assistant/message') continue; // 只关心助手消息
-              const blocks = Array.isArray(event.data?.message?.content) ? event.data.message.content : []; // 内容块
-              text += blocks.filter((block) => block.type === 'text').map((block) => block.text).join(''); // 只取文本，忽略工具调用
-              if (blocks.some((block) => block.type === 'reasoning' && typeof block.text === 'string' && block.text.trim().length > 0)) thinking = true; // 记下这一轮想过但没说
-            } // 结束逐条
-            let used = ''; // 投影里最近一次真实请求用的模型
-            try { // 投影读不到时不影响正文
-              const projections = await ctx.remote.session.projections({ sessionId }); // 只读投影，不打断会话
-              if (projections.ok) used = usedSelection(projections.value); // 记录实际路由
-            } catch (error) { /* 忽略投影读取失败 */ } // 结束投影读取
-            if (text.trim().length === 0) { // 没有正文
-              const detail = describeTurn(route, value, records, used); // 先把原因拼出来，后面每条分支都要用
-              setChatUsed(used); // 超时与待确认也要回填：这三条分支都拿不到正文，标题栏同样要显示真正用过的模型
-              if (value?.reason === 'timeout') throw new Error(translate('chatErrTimeout') + detail); // 超时
-              if (value?.state?.pendingInput?.length > 0) throw new Error(translate('chatErrPending') + detail); // 需要人工确认
-              const hint = thinking ? '（她只输出了思考过程，多半是推理档位或模型路由不对，换个模型试试）' : ''; // 只有思考没有正文
-              throw new Error(translate('chatErrEmptyReply', { detail: detail + hint })); // 其它情况下模型没给文本
-            } // 结束空回复
-            setChatUsed(used); // 成功时同样回填实际路由
-            return { text, seq }; // 返回正文与最新游标
-          }; // 结束读回复
-          const requestChatReply = async (messages, picked, remembering, requireWrite, extraAppend = '') => { // 真正调用模型拿回复；extraAppend 供语义解析请求复用同一条会话链路
-            const provider = typeof picked?.provider === 'string' ? picked.provider : ''; // 供应商直接用目录条目，不再从拼接键里拆
-            const model = typeof picked?.model === 'string' ? picked.model : ''; // 模型 id 同理，名字里带 :: 也不会拆错
-            if (provider.length === 0 || model.length === 0) throw new Error(translate('chatErrRelay')); // 没有有效模型
-            const last = messages[messages.length - 1]; // 本轮用户消息
-            if (last === undefined) throw new Error(translate('chatErrEmptyReply', { detail: '' })); // 没有可说的话题
-            const memory = remembering ? renderMemory(readMemory(), Date.now(), true, requireWrite) : ''; // 必带规则：一条都没记住时也要有；本轮若被要求记住，则额外下一条「必须写」的硬指令
-            const text = (memory.length > 0 ? last.text + '\n\n' + memory : last.text) + (extraAppend.length > 0 ? '\n\n' + extraAppend : ''); // 记忆与规则放在用户输入之后；解析请求再追加一段指令
-            const ready = await ensureChatSession(provider, model); // 准备会话
-            const sessionId = ready.id; // 会话 id
-            const routed = ready.route; // Host 回执的模型路由，诊断时显示它才看得清到底切没切
-            const drained = await drainChatSession(sessionId); // 先排空上次遗留的回合
-            if (!drained) { await closeChatSession(sessionId); throw new Error(translate('chatErrBusy')); } // 排不掉就换新会话，别让下一条继续被队列吃掉
-            const before = await ctx.remote.session.state({ sessionId }); // 读取当前游标
-            const afterSeq = before.ok && typeof before.value?.cursor === 'number' ? before.value.cursor : 0; // 只取本轮之后的事件
-            const requestId = 'pet-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); // 每次发送的唯一请求标识
-            const prompted = await ctx.remote.session.prompt({ requestId, sessionId, mode: 'queue', content: [{ type: 'text', text }], clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }); // 发送消息
-            if (!prompted.ok) throw new Error(`${prompted.error.code}: ${prompted.error.message}`); // 发送被拒绝
-            let reply; // 本轮结果
-            try { // 读失败时要先把会话处理干净再往外抛
-              reply = await readReply(sessionId, afterSeq, routed); // 等回复，必须在归档之前读完，否则会打断本轮
-            } catch (cause) { // 这一轮没拿到正文
-              await closeChatSession(sessionId); // 失败轮次会留在会话历史里，继续复用就一直是坏上下文，下次直接换新会话
-              throw cause; // 原样交给面板显示诊断
-            } // 结束读失败处理
-            announceSession(sessionId); // 本轮结束后把会话标题改成「大肥鱼」，侧栏里一眼能认出来
-            return reply.text; // 交给面板显示
-          }; // 结束回复调用
-          const announceSession = (sessionId) => { // 给宠物会话起一个可识别的标题，方便在侧栏认出并手动删除
-            if (namedSessionRef.current === sessionId) return; // 同一会话只命名一次
-            namedSessionRef.current = sessionId; // 先标记，避免并发重复请求
-            try { // 命名失败不影响聊天本身
-              Promise.resolve() // 同步异常也收敛成 rejected promise
-                .then(() => ctx.remote.session.rename({ sessionId, title: translate('chatSessionTitle') })) // 侧栏显示为「大肥鱼」
-                .then((result) => { if (result === undefined || result.ok !== true) namedSessionRef.current = null; }) // 远端以 ok:false 报错时不抛异常，这里手动清标记
-                .catch(() => { namedSessionRef.current = null; }); // 抛异常时同样清标记，下次再试
-            } catch (error) { namedSessionRef.current = null; } // 访问器不可用时同样允许重试
-          }; // 结束命名
-          const switchChatModel = async (picked) => { // 面板里一选中就同步到现有会话，不用等下一次发送
-            const provider = typeof picked?.provider === 'string' ? picked.provider : ''; // 供应商
-            const model = typeof picked?.model === 'string' ? picked.model : ''; // 模型 id
-            if (provider.length === 0 || model.length === 0) return; // 没有有效选择
-            const id = chatSessionRef.current; // 当前会话
-            if (id === null) { setChatUsed(''); return; } // 还没有会话，等发送时自然会用新选择建
-            if (chatRouteRef.current === `${provider}::${model}`) return; // 已经一致就不打扰
-            const selected = await ctx.remote.session.selectModel({ sessionId: id, provider, model }); // 立刻把会话切过去
-            if (!selected.ok) { setChatUsed(''); return; } // 失败就留给发送时报错，避免这里抛到界面外
-            const installed = selected.value?.selected; // Host 回执
-            chatRouteRef.current = typeof installed?.provider === 'string' ? `${installed.provider}::${installed.model}` : `${provider}::${model}`; // 记下真实生效的路由
-            try { window.localStorage.setItem(CHAT_ROUTE_KEY, chatRouteRef.current); } catch (error) { /* 忽略存储失败 */ } // 持久化
-          }; // 结束模型切换
-          const loadChatModels = async () => { // 读取跨供应商的可选模型目录
-            const response = await ctx.remote.models.catalog(); // 0.3 起模型目录走独立的 models 远端命名空间
-            if (!response.ok) throw new Error(`${response.error.code}: ${response.error.message}`); // 远端失败按统一格式抛出
-            const catalog = response.value; // 目录正文
-            setChatModelFailures(Array.isArray(catalog.failures) ? catalog.failures.map((item) => ({ id: String(item.id ?? ''), message: String(item.message ?? '') })) : []); // 记录读取失败的供应商：它们会被整个从目录里过滤掉，界面上就「看不见 OpenCode」
-            const routable = new Set(Array.isArray(catalog.routableProviders) ? catalog.routableProviders : []); // 真正有可用模型的供应商
-            const groups = Array.isArray(catalog.groups) ? catalog.groups : []; // 兜底非数组
-            const rank = (id) => (id === 'deepseek-account' ? 0 : id === 'deepseek-official' ? 1 : 2); // 与官方选择器一致的排序：官方账号优先
-            const ordered = [...groups].sort((left, right) => rank(left.id) - rank(right.id)); // 稳定排序，其余保持目录顺序
-            const multi = ordered.length > 1; // 多于一个供应商时标签要带来源
-            return ordered.flatMap((group) => { // 逐供应商展开，级联选择器需要保留分组
-              const usable = routable.size === 0 || routable.has(group.id); // 无 routableProviders 时不做过滤
-              if (!usable) return []; // 该供应商没有可用模型就跳过
-              const models = (Array.isArray(group.models) ? group.models : []).map((model) => ({ // 每个模型一项
-                key: `${group.id}::${model.id}`, // 供下拉框使用的稳定键
-                provider: group.id, // 供应商路由键
-                model: model.id, // 模型 ID
-                label: multi ? `${model.name ?? model.id} · ${group.name ?? group.id}` : (model.name ?? model.id), // 多供应商时带上来源，避免同名混淆
-              })); // 结束单项
-              return models.length === 0 ? [] : [{ id: group.id, name: group.name ?? group.id, models }]; // 空供应商不占一级位置
-            }); // 结束展开
-          }; // 结束模型目录读取
-
 
           // 展开二级菜单：它浮在一级菜单右侧（右侧放不下时翻到左侧），不再把父菜单拉长
           const toggleMonitorMenu = () => {
@@ -3081,47 +2099,12 @@ window.__ModuleLoader__.load({
             showBubble(MESSAGE_KEYS[index], 2600);
           };
 
-          const CHAT_GAP = 8; // 面板与宠物之间的间隙
-          const lastClick = React.useRef(0); // 上一次单击的时间戳，用来识别双击
-
-          const openChat = () => { // 双击宠物打开对话面板
-            setMenu(null); // 收起可能开着的右键菜单
-            setMonitorMenuOpen(false); // 收起监控子菜单
-            if (bubbleTimer.current !== null) { clearTimeout(bubbleTimer.current); bubbleTimer.current = null; } // 关掉气泡，避免压住面板
-            setBubble(null); // 实际移除气泡
-            setChatAnchor(chatPosition(position)); // 按宠物当前所在的位置选一边弹出
-            setChatOpen(true); // 显示面板
-            playAnim('wave'); // 挥手打个招呼
-          }; // 结束打开对话
-          const closeChat = () => setChatOpen(false); // 关闭面板，消息留在 state 里
           const toggleEventReport = () => { // 切换事件播报开关并记住
             const next = !eventReportRef.current; // 取反当前值
             setEventReport(next); // 立即生效，effect 会随依赖重启轮询
             try { window.localStorage.setItem(EVENT_REPORT_KEY, next ? '1' : '0'); } catch (error) { /* 存储失败就只在本次会话生效 */ } // 持久化
             setMenu(null); // 选完收起菜单
           }; // 结束开关切换
-          const handleClick = () => { // 单击算摸头，快速两次单击算双击开对话
-            const now = Date.now(); // 当前时刻
-            if (now - lastClick.current < 320) { // 320ms 内的第二下视为双击
-              lastClick.current = 0; // 清掉时间戳，避免三击再触发一次
-              openChat(); // 打开对话
-              return; // 双击不再摸头
-            } // 结束双击分支
-            lastClick.current = now; // 记为一次单击
-            pokePet(); // 保持原来的摸头反馈
-          }; // 结束点击处理
-          const measureChat = () => { // 估算面板尺寸，只在打开时计算一次
-            const width = Math.min(340, (window.innerWidth || 1024) - 24); // 与 CSS 的宽度和边距保持一致
-            return { width, height: Math.round(Math.min((window.innerHeight || 768) - 24, Math.max(260, width * 0.8))) }; // 用比例估高，避免首帧读不到 DOM
-          }; // 结束尺寸估算
-          const chatPosition = (current) => { // 计算面板贴边坐标
-            const size = measureChat(); // 面板先按估算尺寸参与计算
-            const fitsRight = current.right + PET_WIDTH + CHAT_GAP + size.width <= (window.innerWidth || 1024) - 8; // 右侧是否有位置
-            const fitsAbove = current.bottom + PET_HEIGHT + CHAT_GAP + size.height <= (window.innerHeight || 768) - 8; // 上方是否有位置
-            const right = fitsRight ? current.right + PET_WIDTH + CHAT_GAP : Math.max(8, current.right); // 放右边，放不下就叠在宠物上方
-            const bottom = fitsAbove ? current.bottom : Math.min(current.bottom + PET_HEIGHT + CHAT_GAP, (window.innerHeight || 768) - size.height - 8); // 放上方，放不下就放下方
-            return { right, bottom: Math.max(8, bottom) }; // 夹取到视口内
-          }; // 结束位置计算
 
           React.useEffect(
             () => ctx.locale.subscribe(() => setLocaleRevision((rev) => rev + 1)),
@@ -3178,16 +2161,9 @@ window.__ModuleLoader__.load({
 
           React.useEffect(() => { // 事件播报：盯着会话运行状态的边沿，让宠物对「开始跑 / 跑完 / 报错 / 睡着」作出反应
             // 诊断入口：在控制台执行 __dshPetDiag() 就能看到轮询到底读到了什么，便于排查「没反应」是没检测到还是没播报
-            window.__dshPetChat = async () => { // 桌面控制台里执行 __dshPetChat() 即可核对「选中 / 存储 / 会话 / Host 回执」四份数据
-              let catalogText = ''; // 目录概况
-              try { const response = await ctx.remote.models.catalog(); const value = response.ok ? response.value : null; catalogText = value === null ? `读取失败 ${response.error?.code}` : value.groups.map((group) => `${group.id}(${group.models.length})`).join(', ') + (value.failures?.length ? ` | 失败: ${value.failures.map((f) => `${f.id}: ${f.message}`).join('; ')}` : ''); } catch (error) { catalogText = String(error); } // 列出每个供应商与模型数（0.3 起走 models 远端命名空间）
-              let used = ''; // 会话投影里的实际模型
-              if (chatSessionRef.current !== null) { try { const projections = await ctx.remote.session.projections({ sessionId: chatSessionRef.current }); used = JSON.stringify(projections.ok ? projections.value?.values?.modelSelection ?? null : projections.error); } catch (error) { used = String(error); } } // 读投影
-              return { 面板选中: window.localStorage.getItem(CHAT_MODEL_KEY), 会话模型: chatRouteRef.current, 会话id: chatSessionRef.current, 最近请求: used, 目录: catalogText }; // 一次性返回四项
-            }; // 结束诊断入口
             try {
               window.__dshPetDiag = () => ({
-                version: '2.15.0', // 与 package.json 对齐；在桌面控制台执行 __dshPetDiag() 核对这一位，确认浏览器载入的就是最新 bundle
+                version: '2.16.0', // 与 package.json 对齐；在桌面控制台执行 __dshPetDiag() 核对这一位，确认浏览器载入的就是最新 bundle
                 online: phaseRef.current.online, // 是否认为页面已就绪
                 running: phaseRef.current.running, // 上次读到的运行状态
                 failed: phaseRef.current.failed, // 上次读到的失败状态
@@ -3391,7 +2367,6 @@ window.__ModuleLoader__.load({
           const onPointerDown = (event) => {
             if (event.button !== undefined && event.button !== 0) return;
             event.stopPropagation(); // 按下就截住：拖动归宠物，避开帧级浮层的拖拽/选中逻辑
-            if (chatOpen) { closeChat(); return; } // 面板开着时点宠物本身先收起，符合“点外面关掉”的直觉
             drag.current = {
               pointerId: event.pointerId,
               startX: event.clientX,
@@ -3438,7 +2413,7 @@ window.__ModuleLoader__.load({
               setPosition(final);
               savePosition(final);
             } else {
-              handleClick(); // 没拖动就按单击/双击处理
+              pokePet(); // 没拖动就按摸头处理
             }
           };
 
@@ -3446,12 +2421,11 @@ window.__ModuleLoader__.load({
             drag.current = null;
           };
 
-          const onKeyDown = (event) => {
-            if (event.key === 'Enter' || event.key === ' ') {
-              event.preventDefault();
-              if (chatOpen) closeChat(); else openChat(); // 键盘上 Enter 直接开聊，再按一次收起
-            }
-          };
+          const onKeyDown = (event) => { // 键盘激活就当摸头，保证聚焦后 Enter/Space 仍可用
+            if (event.key !== 'Enter' && event.key !== ' ') return; // 只处理键盘激活键
+            event.preventDefault(); // 阻止页面滚动与默认点击
+            if (!event.repeat) pokePet(); // 长按不连发，单次触发摸头反馈
+          }; // 结束键盘处理
 
           const onContextMenu = (event) => { // 右键宠物时弹出自定义菜单
             event.preventDefault(); // 阻止浏览器默认菜单
@@ -3512,7 +2486,6 @@ window.__ModuleLoader__.load({
                 onPointerUp,
                 onPointerCancel,
                 onContextMenu, // 右键弹菜单
-                onDoubleClick: (event) => { event.preventDefault(); openChat(); }, // 浏览器原生双击也开对话，作为触屏长按菜单之外的兜底
                 onKeyDown,
                 onDragOver: stopDrop, // 指针落在宠物身上的拖拽拦截
                 onDragEnter: stopDrop, // 拖入宠物身体时拦截
@@ -3575,7 +2548,6 @@ window.__ModuleLoader__.load({
             ) : null, // 结束二级菜单
             relayOpen ? h(RelayDialog, { t, onClose: closeRelay, onSaved: onRelaySaved }) : null, // 配置对话框
             monitorOpen ? h(OpenCodeMonitor, { t, view: monitorView, autoCheck: monitorAutoCheck, autoHours, onAutoHours, runCheck: runOpenCodeCheck, onClose: () => setMonitorOpen(false), onHistoryViewed: clearUnseen }) : null, // OpenCode 监控面板
-            chatOpen ? h(ChatThread, { t, anchor: chatAnchor, messages: chatMessages, onSend: sendChat, onClose: closeChat, onClear: clearChat, loadModels: loadChatModels, usedModel: chatUsed, modelFailures: chatModelFailures, onModelChange: (picked) => { switchChatModel(picked).catch(() => {}); }, memory: chatMemory, onMemoryChange: (next) => { writeMemory(next); showBubbleText(translate('memSaved'), 2200); } }) : null, // 双击弹出的对话面板，模型目录、清空与记忆都由宠物侧处理
             usageOpen ? h(OpenCodeUsage, { t, runUsage: runOpenCodeUsage, onClose: () => setUsageOpen(false) }) : null, // 剩余用量面板
             tokenOpen ? h(TokenUsage, { t, handleRef: tokenUsageRef, idleReport, onIdleReport: (value) => { setIdleReport(value); try { window.localStorage.setItem(TOKEN_REPORT_KEY, value ? '1' : '0'); } catch (error) { /* 忽略存储失败 */ } }, onClose: () => setTokenOpen(false) }) : null, // Token 用量面板：带上空闲播报开关与摘要句柄
             analysisOpen ? h(QuotaAnalysis, { t, runUsage: runOpenCodeUsage, ref: analysisRef, onClose: () => setAnalysisOpen(false) }) : null, // 用量节奏分析面板
