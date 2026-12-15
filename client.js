@@ -385,7 +385,7 @@ window.__ModuleLoader__.load({
         memTitle: 'What she remembers about you', // 记忆弹窗标题
         memDesc: 'She only keeps stable preferences you told her, {count}/{max}. Never the conversation itself; every line goes into the next reply, so keep them short.', // 弹窗说明
         memRemember: 'Remember my preferences', // 底部开关
-        memRememberHint: 'When on, each reply also carries her saved memory. Turning it off also forgets everything she remembered.', // 开关提示
+        memRememberHint: 'When on, each reply also carries her saved memory. Turning it off stops sending and saving; entries already kept stay in the list.', // 开关提示：关掉只停注入与写入，已记住的条目保留
         memOff: 'memory off', // 关掉记忆时标题栏上的小标
         memOffHint: 'Preferences are neither sent nor saved.', // 小标的提示
         memEmpty: 'Nothing yet. Tell her how you like things, or add a line here.', // 空列表
@@ -647,7 +647,7 @@ window.__ModuleLoader__.load({
         memTitle: '她记得的你', // 记忆弹窗标题
         memDesc: '只记你告诉过她的稳定偏好，已记 {count}/{max} 条，不记聊天内容；这些会随每条消息一起发出去，尽量写短。', // 弹窗说明
         memRemember: '记住我的偏好', // 底部开关
-        memRememberHint: '开启后每条消息都会带上她记住的偏好；关掉会连同已记住内容一起清空。', // 开关提示
+        memRememberHint: '开启后每条消息都会带上她记住的偏好；关掉后偏好不再发送也不再写入，已记住的条目会保留。', // 开关提示：关掉只停注入与写入，已记住的条目保留
         memOff: '记忆已关', // 关掉记忆时标题栏上的小标
         memOffHint: '偏好不会再发出去，也不会再写进记忆。', // 小标的提示
         memEmpty: '还什么都没记住。跟她聊聊你的习惯，或者在这里手动加一条。', // 空列表
@@ -1068,13 +1068,19 @@ window.__ModuleLoader__.load({
       if (typeof value !== 'string') return ''; // 非字符串视为空
       return value.toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, MEMORY_MAX_KEY); // 过滤后截断
     }
+    function memoryFallbackKey(text) { // 键被过滤空时按正文生成稳定兜底键：中文键不能全挤到 note 上互相覆盖
+      const value = typeof text === 'string' ? text : ''; // 容忍非字符串
+      let hash = 5381; // djb2 初始值
+      for (let index = 0; index < value.length; index += 1) hash = ((hash * 33) ^ value.charCodeAt(index)) >>> 0; // 逐字符混入，正文变了键才会变
+      return 'note-' + hash.toString(36); // 同文覆盖、异文共存，且仍然只含安全字符
+    } // 结束兜底键
     function normalizeMemoryItem(input, now) { // 校验并整理单条记忆，不合法时返回 null
       if (!isPlainObject(input)) return null; // 非对象直接丢弃
       const text = memoryText(input.text); // 规范化正文
       if (text.length === 0) return null; // 没有正文的条目没有记忆价值
       const key = memoryKey(input.key); // 规范化键
       const at = typeof input.updatedAt === 'number' && Number.isFinite(input.updatedAt) ? input.updatedAt : now; // 缺失时间就用当前时间
-      const fallbackKey = text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, MEMORY_MAX_KEY) || 'note'; // 模型没给键时用正文片段兜底
+      const fallbackKey = text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, MEMORY_MAX_KEY) || memoryFallbackKey(text); // 模型没给键时用正文片段兜底；纯中文正文过滤为空时改用稳定哈希，免得不同偏好都叫 note 互相覆盖
       return { key: key.length > 0 ? key : fallbackKey, text, updatedAt: Math.max(0, Math.min(now, at)), pinned: input.pinned === true }; // 不允许未来时间；pinned 表示用户亲手加的条目，注入时优先
     }
     function normalizeMemoryStore(input, now = Date.now()) { // 整理整份记忆：校验、去重、排序、截断、淘汰过期
@@ -1136,7 +1142,10 @@ window.__ModuleLoader__.load({
           depth -= 1; // 退出一层
           if (depth === 0) { end = i; break; } // 回到最外层就是对象结尾
         } // 结束配平
-        if (end < 0) break; // 对象都没闭合：后面的内容都不当作标记
+        if (end < 0) { // 对象都没闭合：模型输出被截断时，从标记开头到结尾整段都是坏标记
+          marks.push({ start, end: text.length - 1, json: '', complete: false }); // 半截 JSON 不能留在气泡里，也不能当成正文
+          break; // 后面不会再有可信的标记了
+        } // 结束截断处理
         const close = text.indexOf(']', end + 1); // 标记的收尾方括号
         marks.push({ start, end: close < 0 ? end : close, json: text.slice(braceStart, end + 1), complete: close >= 0 }); // 收尾括号缺失时先删掉半截，别让残骸留在正文里
         if (close < 0) break; // 没有收尾方括号就结束扫描
@@ -1153,8 +1162,8 @@ window.__ModuleLoader__.load({
         if (mark.complete !== true) { dropped += 1; continue; } // 标记被截断（少了收尾方括号）等于没记上
         try { // 坏 JSON 不能让整句回复失败
           const parsed = JSON.parse(mark.json); // 标记里是单行 JSON
-          const key = memoryKey(parsed?.key) || 'note'; // 没给合法键就统一落到 note，别把偏好丢掉
-          const body = memoryText(parsed?.text); // 正文
+          const body = memoryText(parsed?.text); // 正文先取出来，键的兜底要按正文生成
+          const key = memoryKey(parsed?.key) || memoryFallbackKey(body); // 没给合法键时用正文哈希：不同偏好不会都变成 note 互相覆盖
           if (body.length > 0) found.push({ key, text: body, updatedAt: now }); // 有正文才算一条记忆
           else dropped += 1; // 只有键没有正文，等于没记住
         } catch (error) { dropped += 1; } // 解析失败只做提示，标记照样删掉
@@ -1208,7 +1217,7 @@ window.__ModuleLoader__.load({
         const rawKey = memoryKey(parsed.key); // 键必须规范化，中文或符号会被清空
         const text = memoryText(parsed.text); // 正文同理
         if (text.length === 0) return null; // 只有正文是硬要求：没有正文就等于没解析出偏好
-        const key = rawKey.length > 0 && INTENT_KEYS.includes(rawKey) ? rawKey : 'note'; // 键为空或不在清单里统一落到 note，别把 remember:true 整个丢掉
+        const key = rawKey.length > 0 && INTENT_KEYS.includes(rawKey) ? rawKey : memoryFallbackKey(text); // 键为空、中文或不在清单里时按正文生成稳定键：保留 remember:true，也不再让不同偏好挤进同一条
         return { remember: true, key, text }; // 解析成功
       } catch (error) { return null; } // 坏 JSON 当作没解析成功
     }
@@ -2756,33 +2765,38 @@ window.__ModuleLoader__.load({
             const next = [...chatMessagesRef.current, { id, role: 'user', text }]; // 含本条的最新记录
             chatMessagesRef.current = next; // 同步镜像，连续快速发送也不会丢上下文
             setChatMessages(next); // 回显用户消息
-            const remembering = true; // 面板发送一律带上记忆与记住开关；想彻底关掉用底部开关，那里会清掉记忆
-            const askedToRemember = isRememberRequest(text); // 这句话是不是在要求记住什么
+            const remembering = (() => { try { return window.localStorage.getItem(CHAT_REMEMBER_KEY) !== '0'; } catch (error) { return true; } })(); // 每次发送都读开关：关掉后本轮不注入、不解析、不落库，和标题栏的「记忆已关」一致
+            const askedToRemember = remembering && isRememberRequest(text); // 开关关掉时连解析请求都不发，省一次模型调用
+            const history = next.filter((message) => message.id !== 'greeting'); // 问候语不进模型上下文
             let raw = ''; // 模型原文，可能还带着记忆标记
-            let intent = null; // 语义解析结果：{ remember, key, text } 或 null
             try { // 捕获回复失败
-              const history = next.filter((message) => message.id !== 'greeting'); // 问候语不进模型上下文
-              const intentJob = askedToRemember ? requestChatReply(history, picked, false, false, buildIntentPrompt(text)).then(parseIntent, () => null) : Promise.resolve(null); // 与主回复并行：让模型从语义上判断这句话有没有偏好
-              raw = await requestChatReply(history, picked, remembering, askedToRemember); // 被要求记住时本轮下硬指令
-              intent = await intentJob; // 主回复拿到后再取解析结果，失败按「没解析出来」处理
+              raw = await requestChatReply(history, picked, remembering, askedToRemember); // 先拿主回复；语义解析放到确认没写标记之后再发，避免两次 wait 抢同一条回复
             } catch (cause) { // 回复失败
               throw cause instanceof Error ? cause : new Error(String(cause)); // 归一成 Error 交给面板显示
             } // 结束回复
             const parsed = remembering ? extractMemory(readMemory(), raw) : { text: raw, keys: [], dropped: 0, changed: false }; // 剥掉标记；没带记忆的旧会话里出现的标记也只当正文处理
-            const semantic = intent !== null && intent.remember === true ? { key: intent.key, text: intent.text, updatedAt: Date.now() } : null; // 模型从语义上认定的偏好
             const fromReply = parsed.keys.length > 0; // 主回复自己写了标记：以它为准
             let reply = parsed.text; // 剥干净的正文
             let hinted = false; // 本次是否已经给过关于「记没记住」的说明
+            if (remembering && parsed.keys.length > 0) { // 主回复写了记忆标记：先把标记里的条目落库，整句只有标记时也不能丢
+              writeMemory(parsed.store); // 先落盘再拼回复，回一句「记住啦」才不是空话
+              if (parsed.changed) showBubble(parsed.keys.length > 1 ? 'memSavedMany' : 'memSaved', 2400); // 真记下新东西才冒泡，重复确认不打扰
+            } // 结束落库
             if (remembering && parsed.keys.length > 0 && parsed.text.trim().length === 0) { // 整句只剩标记
               reply = translate('memOnlyTag'); // 别让气泡变成空白
               hinted = true; // 已经说明了，不再追加别的提示
             } else if (remembering && parsed.keys.length > 0) { // 有值得说的记忆变化
-              writeMemory(parsed.store); // 先落盘，气泡只是提示
               reply += '\n\n' + translate(parsed.changed ? 'memRemembered' : 'memKnown'); // 告诉她这句是回应而不是本轮的正文
               hinted = true; // 已经有记忆相关的说明
-              if (parsed.changed) showBubble(parsed.keys.length > 1 ? 'memSavedMany' : 'memSaved', 2400); // 真的记下新东西才冒泡，重复确认不打扰
             } // 结束记忆处理
-            if (remembering && !fromReply && askedToRemember) { // 主回复没写标记：用语义解析的结果兜底，而不是只认固定句式
+            if (remembering && !fromReply && askedToRemember) { // 主回复没写标记：再补一次语义解析，这次串行发送
+              let intent = null; // 语义解析结果：{ remember, key, text } 或 null
+              try { // 解析请求是尽力而为：失败也不能影响已经拿到的回复
+                intent = parseIntent(await requestChatReply(history, picked, false, false, buildIntentPrompt(text))); // 上一轮已经结束，wait 只会取到这一轮的 JSON，不会拿到主回复
+              } catch (error) { // 解析请求本身失败（超时、会话忙、没有模型）
+                intent = null; // 解析请求失败按没解析出来处理，不能把已经拿到的回复也丢掉
+              } // 结束解析请求
+              const semantic = intent !== null && intent.remember === true ? { key: intent.key, text: intent.text, updatedAt: Date.now() } : null; // 模型从语义上认定的偏好
               if (semantic !== null) { // 模型从语义上判断这句话确实有偏好
                 const merged = mergeMemory(readMemory(), [semantic], Date.now()); // 按键合并：同键覆盖旧说法
                 writeMemory(merged.store); // 落盘
@@ -2997,7 +3011,7 @@ window.__ModuleLoader__.load({
             try { window.localStorage.setItem(CHAT_ROUTE_KEY, chatRouteRef.current); } catch (error) { /* 忽略存储失败 */ } // 持久化
           }; // 结束模型切换
           const loadChatModels = async () => { // 读取跨供应商的可选模型目录
-            const response = await ctx.remote.session.modelCatalog(); // 官方模型选择器用的是同一个远端方法
+            const response = await ctx.remote.models.catalog(); // 0.3 起模型目录走独立的 models 远端命名空间
             if (!response.ok) throw new Error(`${response.error.code}: ${response.error.message}`); // 远端失败按统一格式抛出
             const catalog = response.value; // 目录正文
             setChatModelFailures(Array.isArray(catalog.failures) ? catalog.failures.map((item) => ({ id: String(item.id ?? ''), message: String(item.message ?? '') })) : []); // 记录读取失败的供应商：它们会被整个从目录里过滤掉，界面上就「看不见 OpenCode」
@@ -3166,14 +3180,14 @@ window.__ModuleLoader__.load({
             // 诊断入口：在控制台执行 __dshPetDiag() 就能看到轮询到底读到了什么，便于排查「没反应」是没检测到还是没播报
             window.__dshPetChat = async () => { // 桌面控制台里执行 __dshPetChat() 即可核对「选中 / 存储 / 会话 / Host 回执」四份数据
               let catalogText = ''; // 目录概况
-              try { const response = await ctx.remote.session.modelCatalog(); const value = response.ok ? response.value : null; catalogText = value === null ? `读取失败 ${response.error?.code}` : value.groups.map((group) => `${group.id}(${group.models.length})`).join(', ') + (value.failures?.length ? ` | 失败: ${value.failures.map((f) => `${f.id}: ${f.message}`).join('; ')}` : ''); } catch (error) { catalogText = String(error); } // 列出每个供应商与模型数
+              try { const response = await ctx.remote.models.catalog(); const value = response.ok ? response.value : null; catalogText = value === null ? `读取失败 ${response.error?.code}` : value.groups.map((group) => `${group.id}(${group.models.length})`).join(', ') + (value.failures?.length ? ` | 失败: ${value.failures.map((f) => `${f.id}: ${f.message}`).join('; ')}` : ''); } catch (error) { catalogText = String(error); } // 列出每个供应商与模型数（0.3 起走 models 远端命名空间）
               let used = ''; // 会话投影里的实际模型
               if (chatSessionRef.current !== null) { try { const projections = await ctx.remote.session.projections({ sessionId: chatSessionRef.current }); used = JSON.stringify(projections.ok ? projections.value?.values?.modelSelection ?? null : projections.error); } catch (error) { used = String(error); } } // 读投影
               return { 面板选中: window.localStorage.getItem(CHAT_MODEL_KEY), 会话模型: chatRouteRef.current, 会话id: chatSessionRef.current, 最近请求: used, 目录: catalogText }; // 一次性返回四项
             }; // 结束诊断入口
             try {
               window.__dshPetDiag = () => ({
-                version: '2.14.0', // 与 package.json 对齐；在桌面控制台执行 __dshPetDiag() 核对这一位，确认浏览器载入的就是最新 bundle
+                version: '2.15.0', // 与 package.json 对齐；在桌面控制台执行 __dshPetDiag() 核对这一位，确认浏览器载入的就是最新 bundle
                 online: phaseRef.current.online, // 是否认为页面已就绪
                 running: phaseRef.current.running, // 上次读到的运行状态
                 failed: phaseRef.current.failed, // 上次读到的失败状态

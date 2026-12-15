@@ -19,7 +19,7 @@ afterEach(() => { for (const dispose of liveHarnesses) dispose(); liveHarnesses.
 
 // ---- 纯函数：从源码里切出来 ----
 const CONSTANTS = ['MEMORY_MAX_ITEMS', 'MEMORY_MAX_TEXT', 'MEMORY_MAX_KEY', 'MEMORY_TTL_MS', 'MEMORY_INJECT_PER_TURN', 'MEMORY_MARK_OPEN', 'INTENT_KEYS', 'INTENT_KEY_LABELS']; // 解析器依赖允许键清单，标记扫描依赖开头常量
-const FUNCTIONS = ['isPlainObject', 'memoryText', 'memoryKey', 'normalizeMemoryItem', 'normalizeMemoryStore', 'mergeMemory', 'removeMemory', 'findMemoryMarks', 'extractMemory', 'memoryItemsFor', 'renderMemoryRules', 'renderMemory', 'hasCjk', 'isRememberRequest', 'memoryFromUtterance', 'memoryText', 'memoryKey', 'parseIntent', 'buildIntentPrompt', 'applyParams'];
+const FUNCTIONS = ['isPlainObject', 'memoryText', 'memoryKey', 'memoryFallbackKey', 'normalizeMemoryItem', 'normalizeMemoryStore', 'mergeMemory', 'removeMemory', 'findMemoryMarks', 'extractMemory', 'memoryItemsFor', 'renderMemoryRules', 'renderMemory', 'hasCjk', 'isRememberRequest', 'memoryFromUtterance', 'memoryText', 'memoryKey', 'parseIntent', 'buildIntentPrompt', 'applyParams'];
 
 function sliceConstant(name) { // 顶层常量的完整一行
   const start = source.indexOf(`    const ${name} = `);
@@ -83,12 +83,18 @@ test('记忆：正文里带方括号的标记也能剥掉，坏标记照样不�
   const broken = extractMemory({ items: [] }, '行。\n[memory:{"key":"a","text":"没写完"}\n', NOW); // 少了收尾方括号
   assert.ok(!broken.text.includes('[memory'), '坏标记也要从正文里删掉');
   assert.equal(broken.dropped, 1, '截断的标记也算一次没记上，用户至少要被告知'); // 半截标记既不记入记忆，也不留在正文里
+  const cutJson = extractMemory({ items: [] }, '行。\n[memory:{"key":"a","text":"连花括号都没闭', NOW); // 输出被 max-tokens 截断在 JSON 中间
+  assert.ok(!cutJson.text.includes('[memory'), '连 JSON 都没闭合的标记也不能露出来'); // 模糊测试发现的漏网场景
+  assert.equal(cutJson.dropped, 1, '截断的 JSON 同样要算一次没记上'); // 让调用方提示「这次没记下」
   const badJson = extractMemory({ items: [] }, '行。[memory:{坏掉的}]', NOW);
   assert.equal(badJson.dropped, 1); // 成对但解析失败：调用方据此提示「这次没记下」
 });
 
-test('语义解析：键不规范但正文有效时，落 note 而不是整个丢掉', () => {
-  assert.deepEqual(parseIntent('{"remember":true,"key":"称呼","text":"称呼用户为老板"}'), { remember: true, key: 'note', text: '称呼用户为老板' }); // 中文键会被规范化清空
+test('语义解析：键不规范但正文有效时，按正文生成稳定键而不是整个丢掉', () => {
+  const parsed = parseIntent('{"remember":true,"key":"称呼","text":"称呼用户为老板"}'); // 中文键会被规范化清空
+  assert.equal(parsed.remember, true); // 仍然算解析成功
+  assert.ok(parsed.key.startsWith('note-'), `中文键应回落到正文哈希键，实际 ${parsed.key}`); // 不同正文不会再共用 note
+  assert.notEqual(parseIntent('{"remember":true,"key":"称呼","text":"回答轻松一点"}').key, parsed.key); // 两条不同偏好拿到不同的键，才不会被覆盖
   assert.equal(parseIntent('{"remember":true,"key":"","text":""}'), null); // 正文为空才算真没解析出来
 });
 
@@ -201,8 +207,11 @@ function createHarness(options = {}) { // 搭一个最小环境把 Pet 跑起来
   exports.apply({
     effect: (fn) => fn(), locale: { bind: () => (key) => `[${key}]`, register: () => () => {}, subscribe: () => () => {} },
     slots: { inject: (n, fn) => fn(), register: (m, c) => { component = c; } },
-    remote: { session: {
-      modelCatalog: async () => ({ ok: true, value: { routableProviders: [...new Set(catalogModels.map((m) => m.provider))], groups: [...new Set(catalogModels.map((m) => m.provider))].map((id) => ({ id, name: id, models: catalogModels.filter((m) => m.provider === id) })), failures: [] } }),
+    remote: {
+      models: { // 0.3 起模型目录由 models 远端命名空间提供
+        catalog: async () => ({ ok: true, value: { routableProviders: [...new Set(catalogModels.map((m) => m.provider))], groups: [...new Set(catalogModels.map((m) => m.provider))].map((id) => ({ id, name: id, models: catalogModels.filter((m) => m.provider === id) })), failures: [] } }),
+      },
+      session: {
       create: async ({ sessionId }) => ({ ok: true, value: { sessionId } }),
       selectModel: async ({ provider, model }) => ({ ok: true, value: { selected: { provider, model } } }),
       state: async () => ({ ok: true, value: { cursor: 0 } }),
@@ -376,4 +385,95 @@ test('记忆写入后，标题栏条数当场更新（不用重开面板）', as
   h.byClass('dspet-btn-primary')[0].listeners.click(); // 发送
   await new Promise((resolve) => setTimeout(resolve, 30)); // 等回复与解析走完（期间父组件 setState 会触发重渲染）
   assert.ok(label().includes('1'), `写入后条数应当场变成 1，实际 ${label()}`); // 核心：不再需要重开面板
+});
+
+/** 打开对话面板并等模型目录就绪，后面的用例都从这一步开始。 */
+async function openChat(h) {
+  await h.render(); // 首屏
+  h.root().descendants().find((n) => hasClass(n, 'dspet-handle')).listeners.doubleclick({ preventDefault() {} }); // 双击宠物
+  await h.render(); // 面板出现
+  await new Promise((resolve) => setTimeout(resolve, 10)); // 等模型目录
+  await h.render(); // 目录就绪
+}
+
+/** 在面板里发一句话并等本轮收敛。 */
+async function say(h, text) {
+  h.byClass('dspet-chat-input')[0].listeners.change({ target: { value: text } }); // 填草稿
+  await h.render(); // 输入框显示文字
+  h.byClass('dspet-btn-primary')[0].listeners.click(); // 点发送
+  await new Promise((resolve) => setTimeout(resolve, 30)); // 等主回复与可能的解析请求走完
+}
+
+test('渲染：记忆区随消息注入，普通消息不硬要求、要求记住时带硬指令', async () => {
+  const items = [{ key: 'tone', text: '回答简短一点', updatedAt: NOW }]; // 一条已有偏好
+  const h = createHarness({ storage: { 'dsh.deepseek-pet.chat.model': 'deepseek-account::deepseek-v4', [MEMORY_KEY]: JSON.stringify({ items }) }, replyText: '收到。' }); // 预置记忆，主回复不带标记
+  await openChat(h); // 打开面板
+  await say(h, '你好'); // 普通消息
+  const first = h.sent()[0]; // 第一条主请求
+  assert.ok(first.startsWith('你好\n\n'), `记忆区应接在用户输入之后，实际开头：${first.slice(0, 20)}`); // 位置固定
+  assert.ok(first.includes('【大肥鱼对用户偏好的记忆】')); // 记忆区标题
+  assert.ok(first.includes('回答简短一点')); // 条目原文
+  assert.ok(first.includes('标记格式')); // 写法规则每条都在
+  assert.ok(!first.includes('本轮必须执行')); // 没要求记住时不硬逼她写标记
+  await say(h, '记住，以后叫我老板'); // 要求记住
+  const mains = h.sent().filter((text) => text.includes('【大肥鱼对用户偏好的记忆】')); // 主请求（解析请求不带记忆区）
+  assert.equal(mains.length, 2); // 两句各一条
+  assert.ok(mains[mains.length - 1].includes('本轮必须执行'), '被要求记住时主请求必须带硬指令'); // 核心回归点
+});
+
+test('记住开关关掉后：不注入、不发解析请求、不落库，标题栏提示已关', async () => {
+  const items = [{ key: 'tone', text: '回答简短一点', updatedAt: NOW }]; // 原本记住的一条
+  const h = createHarness({
+    storage: { 'dsh.deepseek-pet.chat.model': 'deepseek-account::deepseek-v4', 'dsh.deepseek-pet.chat.remember': '0', [MEMORY_KEY]: JSON.stringify({ items }) }, // 开关存成 0
+    replyText: '好。\n[memory:{"key":"salutation","text":"称呼用户为老板"}]', // 就算模型仍写标记也不该落库
+    intentReply: '{"remember":true,"key":"salutation","text":"称呼用户为老板"}', // 解析器给了偏好也不该发
+  });
+  await openChat(h); // 打开面板
+  assert.ok(textOf(h.root()).includes('[memOff]'), '关掉后标题栏应出现「记忆已关」小标'); // 界面状态与行为一致
+  await say(h, '记住，以后叫我老板'); // an explicit remember request
+  assert.equal(h.sent().length, 1, '关掉记忆后不应再发语义解析请求'); // 省掉一次模型调用
+  assert.ok(!h.sent()[0].includes('【大肥鱼对用户偏好的记忆】'), '关掉记忆后不应再注入记忆区'); // 不把偏好发出去
+  const stored = JSON.parse(h.registry[MEMORY_KEY]); // 落盘结果
+  assert.deepEqual(stored.items.map((item) => item.text), ['回答简短一点']); // 已有条目保留且没被覆盖
+});
+
+test('回复只剩记忆标记时也要落库，并回一句记住啦', async () => {
+  const h = createHarness({ storage: { 'dsh.deepseek-pet.chat.model': 'deepseek-account::deepseek-v4' }, replyText: '[memory:{"key":"salutation","text":"称呼用户为老板"}]', intentReply: '不是 JSON' }); // 主回复整句只有标记
+  await openChat(h); // 打开面板
+  await say(h, '记住，以后叫我老板'); // 要求记住
+  const stored = JSON.parse(h.registry[MEMORY_KEY] ?? '{"items":[]}'); // 落盘结果
+  assert.equal(stored.items.length, 1, '整句只剩标记时也必须落库'); // 2.14.0 这里会丢
+  assert.ok(stored.items[0].text.includes('老板')); // 存的确实是这条偏好
+  assert.equal(h.sent().length, 1, '主回复已经写了标记，不必再发解析请求'); // 串行兜底只在漏写时触发
+  const pets = h.byClass('dspet-chat-msg-pet'); // 宠物消息
+  assert.ok(textOf(pets[pets.length - 1]).includes('[memOnlyTag]'), '空正文应换成「记住啦」而不是空白'); // 用户能看到结果
+  assert.ok(!textOf(h.root()).includes('[memory:'), '标记不能露在气泡里'); // 剥标记
+});
+
+test('两条不同中文键的偏好不会互相覆盖', () => {
+  const first = extractMemory({ items: [] }, '好。\n[memory:{"key":"称呼","text":"称呼用户为老板"}]', NOW); // 第一条中文键
+  const second = extractMemory(first.store, '好。\n[memory:{"key":"语气","text":"回答轻松一点"}]', NOW + 1); // 第二条中文键
+  assert.equal(second.store.items.length, 2, '两条不同正文都应保留'); // 2.14.0 都会落到 note 互相覆盖
+  assert.notEqual(second.store.items[0].key, second.store.items[1].key); // 键必须不同
+});
+
+test('清空对话会把记忆一起清掉', async () => {
+  const items = [{ key: 'tone', text: '回答简短一点', updatedAt: NOW }]; // 先有一条记忆
+  const h = createHarness({ storage: { [MEMORY_KEY]: JSON.stringify({ items }) } }); // 预置存储
+  await openChat(h); // 打开面板
+  assert.ok(textOf(h.byClass('dspet-chat-model-btn')[0]).includes('1'), '初始应显示 1 条'); // 前置条件
+  h.byClass('dspet-chat-clear')[0].listeners.click(); // 第一次点：进入确认
+  await h.render(); // 确认态
+  h.byClass('dspet-chat-clear')[0].listeners.click(); // 第二次点：真正清空
+  await h.render(); // 清空后
+  assert.equal(h.registry[MEMORY_KEY] !== undefined ? JSON.parse(h.registry[MEMORY_KEY]).items.length : 0, 0, '清空对话必须连记忆一起清掉'); // 存储归零
+  assert.ok(textOf(h.byClass('dspet-chat-model-btn')[0]).includes('0'), '标题栏条数应同步归零'); // 界面同步
+});
+
+test('本地存储损坏时按空记忆处理，聊天照常', async () => {
+  const h = createHarness({ storage: { 'dsh.deepseek-pet.chat.model': 'deepseek-account::deepseek-v4', [MEMORY_KEY]: '{坏掉的 JSON' } }); // 存储里是坏数据
+  await openChat(h); // 打开面板
+  assert.ok(textOf(h.byClass('dspet-chat-model-btn')[0]).includes('0'), '坏数据应当当空处理'); // 不炸
+  await say(h, '你好'); // 照常发送
+  assert.ok(h.sent()[0].includes('还没有记住任何偏好'), '空记忆也要带上规则，否则她永远学不会记'); // 2.13.0 的根因
 });
