@@ -22,6 +22,8 @@ const readConst = (name) => {
 const SLEEP_AFTER_MS = readConst('EVENT_SLEEP_AFTER_MS'); // 睡眠门槛
 const DONE_COOLDOWN_MS = Number(/done: ([\d_]+)/.exec(source)?.[1].replace(/_/g, '')); // 完成冷却
 const MERGE_MS = readConst('EVENT_MERGE_MS'); // 合并窗口长度
+const BLINK_MIN_MS = readConst('IDLE_BLINK_MIN_MS'); // 待机眨眼最短间隔
+const BLINK_SPAN_MS = readConst('IDLE_BLINK_SPAN_MS'); // 待机眨眼随机跨度
 const BUBBLE_MS = [3600, 4200, 5200]; // 事件气泡的停留时长
 
 // ---- 最小 DOM ----
@@ -123,6 +125,8 @@ function createHarness(options = {}) {
 
   const timers = []; // 受控时钟：只登记不执行
   let timerSeq = 0; // 定时器 id 发放
+  const intervals = new Map(); // 活跃的 setInterval 回调，v4 帧表靠它推进
+  let intervalSeq = 0; // interval id 发放
   const registry = { ...(options.storage ?? {}) };
   const window = {
     document,
@@ -183,8 +187,8 @@ function createHarness(options = {}) {
     console,
     setTimeout: (fn, ms) => { const id = ++timerSeq; timers.push({ id, fn, ms, poll: fn.name === 'tick' }); return id; },
     clearTimeout: (id) => { const at = timers.findIndex((t) => t.id === id); if (at >= 0) timers.splice(at, 1); }, // 真的移除定时器，便于验证 cleanup
-    setInterval: () => 0,
-    clearInterval: () => {},
+    setInterval: (fn, ms) => { const id = ++intervalSeq; intervals.set(id, { fn, ms }); return id; }, // 记录 v4 帧循环而不是丢弃
+    clearInterval: (id) => { intervals.delete(id); }, // 动作结束时移除帧循环
     Date: options.Date ?? Date,
     Math, JSON, Intl, URL, AbortSignal,
     fetch: async () => ({ ok: false, status: 500, json: async () => ({ ok: false }) }),
@@ -222,6 +226,11 @@ function createHarness(options = {}) {
   const root = () => scope.children.find((c) => hasClass(c, 'dspet-root')) ?? null;
   const byClass = (cls) => (root()?.descendants() ?? []).filter((n) => hasClass(n, cls));
 
+  const currentAnim = () => { // animRef 是 Pet 里最先创建的字符串 useRef；wakeNextRef 等其它字符串引用排在其后
+    const names = refs.filter((r) => r && typeof r === 'object' && 'current' in r && typeof r.current === 'string').map((r) => r.current); // 收集所有字符串 ref
+    return names[0] ?? null; // 第一个就是当前动作名
+  };
+
   return {
     document, // 暴露出来，回归测试靠它模拟「切回前台」
     timers,
@@ -235,22 +244,8 @@ function createHarness(options = {}) {
     },
     spriteClass: () => byClass('dspet-sprite')[0]?.attributes.class ?? null,
     spriteStyle: () => byClass('dspet-sprite')[0]?.style ?? null,
-    isSleeping: () => { // 睡眠是 v4 帧表动作：必须有 backgroundPosition，且落在 sleep 行区间
-      const style = byClass('dspet-sprite')[0]?.style ?? {};
-      const pos = /(-?\d+)px\s+(-?\d+)px/.exec(style.backgroundPosition ?? '');
-      if (pos === null) return false; // 现有素材靠 CSS 动画，没有内联 position
-      const row = Math.abs(Number(pos[2])) / 168; // 行号
-      return row >= 3; // sleep 从第 3 行开始（think 0-1、nod 2）
-    },
-    isV4Anim: (name) => { // 判断当前是否在播某个 v4 动作的行区间
-      const style = byClass('dspet-sprite')[0]?.style ?? {};
-      const pos = /(-?\d+)px\s+(-?\d+)px/.exec(style.backgroundPosition ?? '');
-      if (pos === null) return false;
-      const row = Math.abs(Number(pos[2])) / 168;
-      const ranges = { think: [0, 1], nod: [2, 2], sleep: [3, 18] };
-      const r = ranges[name];
-      return r !== undefined && row >= r[0] && row <= r[1];
-    },
+    isSleeping: () => currentAnim() === 'sleep', // 睡眠状态直接看当前动作名
+    isV4Anim: (name) => currentAnim() === name, // v4 动作也直接按动作名判断
     setRunning: (value) => { if (value) session.attributes['data-chat-running'] = ''; else delete session.attributes['data-chat-running']; }, // 模拟生成中标记
     setError: (value) => { if (value) session.attributes.class = 'x turnErrorMessage'; else delete session.attributes.class; }, // 模拟失败回合标记
     tick() { // 推进一次事件轮询
@@ -287,6 +282,10 @@ function createHarness(options = {}) {
     },
 
     animNames: () => refs.filter((r) => r && typeof r === 'object' && 'current' in r && typeof r.current === 'string').map((r) => r.current),
+    currentAnim, // 当前动作名（供动画过渡断言使用）
+    tickIntervals() { // 手动推进一次 v4 帧循环（配合受控时钟跑完一段 v4 动作）
+      for (const { fn } of Array.from(intervals.values())) fn(); // 逐个执行活跃的帧循环回调
+    },
   };
 }
 
@@ -314,7 +313,7 @@ test('开始思考：说思考类台词，精灵离开待机', () => {
   h.setRunning({ turn: 1 });
   h.tick();
   assert.match(h.bubbleText() ?? '', /\[ev[123]\]/, `应当说思考类台词，实际：${h.bubbleText()}`);
-  assert.doesNotMatch(h.spriteClass() ?? '', /dspet-anim-idle/, '应当切出待机动画');
+  assert.notEqual(h.currentAnim(), 'idle', '应当切出待机动画'); // 动作名离开 idle 即离开待机
 });
 
 test('正常完成：说完成类台词', () => {
@@ -362,7 +361,7 @@ test('睡着：闲置超过门槛后精灵切到睡觉动画', () => {
   const { FakeDate, advance } = fakeDate();
   const h = createHarness({ Date: FakeDate });
   h.tick();
-  assert.match(h.spriteClass() ?? '', /dspet-anim-idle/, '初始是待机');
+  assert.equal(h.currentAnim(), 'idle', '初始是待机'); // 默认动作名应为 idle
   advance(SLEEP_AFTER_MS + 1000);
   h.tick();
   assert.equal(h.isSleeping(), true, `应当切到睡觉动画，实际样式：${JSON.stringify(h.spriteStyle())}`);
@@ -461,6 +460,107 @@ test('任务唤醒后能再次睡着（这条路径靠会话变化重置计时�
   advance(SLEEP_AFTER_MS + 1000);
   h.tick();
   assert.equal(h.isSleeping(), true, '任务结束后闲置够久应当再次睡着，实际：' + JSON.stringify(h.spriteStyle()));
+});
+
+test('待机使用 v4 idle-front 首帧，眨眼由独立随机定时器触发', () => {
+  const originalRandom = Math.random; // 记住原随机函数，测试后还原
+  Math.random = () => 0; // 让首次等待固定为最短值，便于定位定时器
+  let h;
+  try {
+    h = createHarness(); // 挂载宠物
+  } finally {
+    Math.random = originalRandom; // 立刻还原
+  }
+  h.tick(); // 吃掉初始事件轮询
+  const initial = h.spriteStyle(); // 初始待机样式
+  assert.equal(h.currentAnim(), 'idle', '默认动作名仍是 idle'); // 待机动作名保持不变
+  assert.equal(initial.backgroundSize, '432px 168px', '待机应使用 idle-front 的 3 列 × 1 行图集'); // 证明换成了 v4 idle-front
+  assert.equal(initial.backgroundPosition, '0px 0px', '待机默认停在睁眼首帧'); // 首帧是睁眼
+
+  const blinkAt = h.timers.findIndex((t) => t.ms === BLINK_MIN_MS && !t.poll); // 独立的眨眼定时器
+  assert.ok(blinkAt >= 0, '待机应有独立的眨眼定时器，而不是把眨眼混进待机循环'); // 必须单独调度
+  h.timers.splice(blinkAt, 1)[0].fn(); // 触发一次眨眼
+  const stepsRaw = /const IDLE_BLINK_STEPS = (\[[\s\S]*?\]);/.exec(source)?.[1]; // 源码里的眨眼帧序
+  assert.ok(stepsRaw, '找不到 IDLE_BLINK_STEPS 定义'); // 解析失败要立刻发现
+  const steps = new Function(`return ${stepsRaw};`)(); // 求值出帧序：半闭→闭眼→半闭→睁眼
+  for (let i = 0; i < steps.length; i += 1) { // 逐帧检查眨眼序列
+    const [frame, wait] = steps[i]; // 当前应显示的帧与停留时长
+    assert.equal(h.currentAnim(), 'idle', '眨眼不应改变当前动作名'); // 仍是待机
+    assert.equal(h.spriteStyle().backgroundPosition, `${-frame * 144}px 0px`, `眨眼第 ${i} 步应显示帧 ${frame}`); // 背景位置对应帧
+    if (i < steps.length - 1) { // 最后一步不需要再推进
+      const at = h.timers.findIndex((t) => t.ms === wait && !t.poll); // 找到本步的停留定时器
+      assert.ok(at >= 0, `眨眼第 ${i} 步缺少 ${wait}ms 的下一步定时器`); // 序列必须能继续
+      h.timers.splice(at, 1)[0].fn(); // 推进到下一步
+    } // 结束本步推进
+  } // 结束逐帧检查
+  assert.ok(h.timers.some((t) => t.ms >= BLINK_MIN_MS && t.ms <= BLINK_MIN_MS + BLINK_SPAN_MS && !t.poll), '眨眼结束应重新安排下一次随机等待'); // 结束后继续随机眨眼
+});
+
+test('待机随机动作池包含新增五个动作，并会随机挑一个播放', () => {
+  const pool = /const IDLE_ANIMS = \[([^\]]*)\]/.exec(source)?.[1]?.split(',').map((x) => x.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean) ?? []; // 读取待机动作池
+  for (const name of ['stretch', 'shift', 'curtsy', 'sneak', 'mealBreak']) { // 五个新增动作都要在池里
+    assert.ok(pool.includes(name), `待机动作池缺少 ${name}`); // 缺一个就播不出来
+  } // 结束新增动作检查
+  const { FakeDate } = fakeDate(); // 用受控时钟
+  const originalRandom = Math.random; // 记住原随机函数，结束后还原
+  Math.random = () => 0; // 让首次间隔固定为最短 9 秒，便于定位待机定时器
+  let h;
+  try {
+    h = createHarness({ Date: FakeDate }); // 挂载宠物
+  } finally {
+    Math.random = originalRandom; // 立刻还原
+  }
+  h.tick(); // 吃掉初始事件轮询
+  const idleTimer = h.timers.find((t) => t.ms >= 9000 && t.ms <= 16000 && !t.poll); // 找到待机随机动作定时器
+  assert.ok(idleTimer, '没有找到待机随机动作的定时器'); // 必须存在随机动作计划
+  Math.random = () => 0.99; // 让动作挑选落在动作池最后一个 mealBreak
+  try {
+    idleTimer.fn(); // 触发这一轮待机动作
+  } finally {
+    Math.random = originalRandom; // 还原随机函数
+  }
+  assert.equal(h.currentAnim(), 'mealBreak', '应当随机挑到动作池里的吃饭团'); // 验证随机挑选真的生效
+});
+
+test('打盹结束前插入 wake 过渡，再播放原本要播的动作', () => {
+  const { FakeDate, advance } = fakeDate();
+  const h = createHarness({ Date: FakeDate });
+  h.tick(); // 吃掉初始轮询
+  advance(SLEEP_AFTER_MS + 1000);
+  h.tick(); // 睡着
+  assert.equal(h.currentAnim(), 'sleep', '应当进入 sleep');
+
+  h.setRunning({ turn: 1 });
+  h.tick(); // 新任务唤醒
+  assert.equal(h.currentAnim(), 'wake', '切到其他动作前应先播 wake 过渡');
+
+  advance(2000); // 醒来过渡总长 1455ms，推进足够时间
+  h.tickIntervals(); // 触发帧表循环，让 wake 播完
+  assert.equal(h.currentAnim(), 'wave', '醒来结束后应接上原本的挥手动作');
+  h.flushAnim(); // 让挥手定时器跑完
+  assert.equal(h.currentAnim(), 'idle', '挥手结束后回到待机');
+});
+
+test('被摸醒也先播 wake，再播摸头动作', () => {
+  const { FakeDate, advance } = fakeDate();
+  const h = createHarness({ Date: FakeDate });
+  h.tick(); // 吃掉初始轮询
+  advance(SLEEP_AFTER_MS + 1000);
+  h.tick(); // 睡着
+  const originalRandom = Math.random; // 记住原随机函数
+  Math.random = () => 0; // 让摸头固定选 jump
+  try {
+    h.poke(); // 点一下睡着的小鱼
+  } finally {
+    Math.random = originalRandom; // 立刻还原
+  }
+  assert.equal(h.currentAnim(), 'wake', '被摸醒也应先播醒来过渡');
+  h.tick(); // 轮询消费摸醒记账
+  assert.equal(h.currentAnim(), 'wake', '摸醒轮询不能抢掉醒来过渡');
+
+  advance(2000); // 醒来过渡结束
+  h.tickIntervals(); // 让 wake 播完
+  assert.equal(h.currentAnim(), 'jump', '醒来结束后接上摸头动作');
 });
 
 test('事件使用专属动作：思考是 think、完成是 nod', () => {
