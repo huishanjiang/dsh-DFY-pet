@@ -65,6 +65,9 @@ window.__ModuleLoader__.load({
     const EVENT_SLEEP_AFTER_MS = 10 * 60_000; // 超过十分钟没有任何会话在跑就当她睡着了
     const EVENT_MERGE_MS = 8_000; // 这段时间里重复的完成／报错累加成一句
     const EVENT_STALE_MS = 2 * 60_000; // 后台攒下的事件超过两分钟就不再补说，避免切回来时冒出过期的旧消息
+    const REQUEST_TIMEOUT_MS = 30_000; // 普通面板请求的兜底超时，避免按钮一直转圈
+    const SCAN_TIMEOUT_MS = 60_000; // 会话日志扫描较慢，给更宽的超时
+    const CHECK_TIMEOUT_MS = 90_000; // 模型检查串行抓两个上游，最坏接近重试总时长
     const EVENT_COOLDOWN = { thinking: 0, done: 30_000, error: 15_000, sleep: 0, wake: 0 }; // 每类事件的最小播报间隔，完成最吵所以压得最长
     const EVENT_ANIM = { // 每类事件对应的专属动作
       thinking: 'think', // 托腮思考
@@ -901,28 +904,38 @@ window.__ModuleLoader__.load({
     } // 结束摘要拼装
 
     // 以下事件逻辑保持为纯函数，方便在 Node 里直接抽取运行，不需要启动浏览器。
-    function readDshPhase(scope, serviceRunning = false) { // 读主界面「现在有没有任务在跑」：会话服务为准，DOM 标记兜底
+    function readDshPhase(scope, serviceRunning = false, failedRelevant = true) { // 读主界面「现在有没有任务在跑」：会话服务为准，DOM 标记兜底
       if (!scope || typeof scope.querySelector !== 'function') return { online: false, running: false, failed: false }; // 还没挂载，当作没数据
       // 会话在别的面板或后台跑时，当前视图里根本没有 data-chat-running，所以先问会话服务的快照；
       // DOM 标记只用来补「服务还不可用」的旧宿主，以及当前视图的失败态。
-      const domRunning = scope.querySelector('[data-chat-running]') !== null; // 当前视图里正在生成
-      const running = domRunning || serviceRunning === true; // 任一路信号为真就算在跑
-      // 失败回合会渲染 turnErrorMessage / turnErrorCode，命中任一即认为这一轮出过错。
-      const failed = scope.querySelector('[class*="turnErrorMessage"], [class*="turnErrorCode"]') !== null; // 聊天回合失败标记
+      const domRunning = serviceRunning === true ? false : scope.querySelector('[data-chat-running]') !== null; // 服务已说在跑就不再扫 DOM
+      const running = serviceRunning === true || domRunning; // 任一路信号为真就算在跑
+      // 失败回合会渲染 turnErrorMessage / turnErrorCode，命中任一即认为这一轮出过错；
+      // 空闲稳定期根本不会用失败态，省掉一次全文档子串选择器。
+      const failed = (failedRelevant || running) && scope.querySelector('[class*="turnErrorMessage"], [class*="turnErrorCode"]') !== null; // 只在运行中或刚结束时查失败标记
       // 不能把「没找到标记」当成离线：空闲时本来就没有这些属性，否则永远判不出「跑完了」。
       return { online: true, running, failed }; // 容器在就算在线
     } // 结束相位读取
 
-    function anySessionRunning(ctx) { // 从 DSH 的会话列表快照读「有没有会话在跑」，覆盖后台与其他面板
-      try { // 宿主没有会话服务或结构变化时都不能影响桌宠
-        const byId = ctx.sessions?.list?.getSnapshot?.()?.byId ?? {}; // 会话 id 到摘要
-        for (const id of Object.keys(byId)) { // 逐个会话检查
-          if (byId[id]?.running === true) return true; // 任意一个在跑就算运行中
-        } // 结束遍历
-        return false; // 都不在跑
-      } catch (error) { // 服务缺失或快照结构不符
-        return false; // 退回只看 DOM 标记
-      } // 结束异常
+    function createSessionRunningProbe(ctx) { // 会话运行探测：快照引用没变就复用上次结果，避免每拍遍历全部会话
+      let lastSnapshot = null; // 上次读到的会话快照
+      let lastRunning = false; // 上次判断结果
+      return () => { // 每拍调用一次
+        try { // 宿主没有会话服务或结构变化时都不能影响桌宠
+          const snapshot = ctx.sessions?.list?.getSnapshot?.(); // 会话列表快照
+          if (snapshot && snapshot === lastSnapshot) return lastRunning; // 快照引用没变就复用结果
+          lastSnapshot = snapshot ?? null; // 记下本次快照引用
+          const byId = snapshot?.byId ?? {}; // 会话 id 到摘要
+          let running = false; // 是否有会话在跑
+          for (const id of Object.keys(byId)) { // 逐个会话检查
+            if (byId[id]?.running === true) { running = true; break; } // 任意一个在跑就停止遍历
+          } // 结束遍历
+          lastRunning = running; // 缓存本次结果
+          return running; // 返回是否有会话在跑
+        } catch (error) { // 服务缺失或快照结构不符
+          return false; // 退回只看 DOM 标记
+        } // 结束异常
+      }; // 结束探测
     } // 结束会话运行探测
 
     function diffDshPhase(prev, next, runningFailed = false) { // 把两次读数压成一次事件，null 表示不用播
@@ -1051,6 +1064,36 @@ window.__ModuleLoader__.load({
         ...(candidate.inputModalities === undefined ? {} : { input: [...candidate.inputModalities] }), // 有输入类型才写入
       }; // 结束模型字段
     } // 结束模型转换
+
+    function requestSignal(externalSignal, timeoutMs = REQUEST_TIMEOUT_MS) { // 把组件取消信号与超时合成一个请求信号
+      const signals = []; // 需要合并的取消来源
+      if (externalSignal) signals.push(externalSignal); // 组件卸载等外部取消
+      if (typeof AbortSignal.timeout === 'function') { // 宿主支持原生超时信号
+        signals.push(AbortSignal.timeout(timeoutMs)); // 到点自动取消
+      } else { // 旧宿主没有原生超时信号
+        const controller = new AbortController(); // 手动超时控制器
+        setTimeout(() => controller.abort(), timeoutMs); // 到点取消
+        signals.push(controller.signal); // 用这个信号参与合并
+      } // 结束超时分支
+      if (signals.length === 1) return signals[0]; // 只有一个来源直接使用
+      if (typeof AbortSignal.any === 'function') return AbortSignal.any(signals); // 原生合并，任一来源取消就取消
+      return externalSignal ?? signals[0]; // 旧宿主退回外部信号，至少卸载能取消
+    } // 结束请求信号
+
+    function useRequestScope() { // 面板级请求作用域：卸载时中止在飞请求，并让晚到结果不再写状态
+      const controllerRef = React.useRef(null); // 取消句柄，整个面板共享一个
+      if (controllerRef.current === null) controllerRef.current = new AbortController(); // 首次渲染时创建
+      React.useEffect(() => () => { controllerRef.current?.abort(); }, []); // 卸载时中止所有在飞请求
+      return controllerRef.current.signal; // 返回取消信号，调用方用它判断是否已卸载
+    } // 结束请求作用域
+
+    function readStored(key) { // 读取本地存储；Storage 不可用时退回空串
+      try { // 某些环境会禁用 localStorage
+        return window.localStorage.getItem(key) ?? ''; // 没有值时按空串处理
+      } catch (error) { // 读取失败
+        return ''; // 不影响查询流程
+      } // 结束异常
+    } // 结束本地读取
 
     const HEART_PATH =
       'M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3' +
@@ -1303,53 +1346,65 @@ window.__ModuleLoader__.load({
           const [historyError, setHistoryError] = React.useState(''); // 历史错误
           const [hasKey, setHasKey] = React.useState(false); // 是否已有 Key
           const started = React.useRef(false); // 防止重复自动检查
+          const scope = useRequestScope(); // 面板级取消信号，卸载时中止在飞请求
           const field = (label, control, hint) => h('label', { className: 'dspet-field' }, h('span', { className: 'dspet-field-label' }, label), control, hint === undefined ? null : h('span', { className: 'dspet-field-hint' }, hint)); // 字段布局
 
           const runCheck = async () => { // 手动检查
             setBusy(true); setError(''); // 进入检查
             try { // 捕获失败
-              const payload = await props.runCheck(apiKey.trim(), true); // 调用监控路由
+              const payload = await props.runCheck(apiKey.trim(), true, scope); // 调用监控路由，带上本面板的取消信号
+              if (scope.aborted) return; // 面板已卸载，不再写状态
               setResult(payload); setCurrent(payload); setHasKey(payload.hasKey === true); setApiKey(''); setError(''); // 保存结果与状态并清空 Key
             } catch (cause) { // 检查失败
+              if (scope.aborted) return; // 卸载取消导致的失败不显示
               setError(cause instanceof Error ? cause.message : String(cause)); // 显示错误
             } finally { // 结束检查
-              setBusy(false); // 恢复按钮
+              if (!scope.aborted) setBusy(false); // 仍挂载时才恢复按钮
             } // 结束检查
           }; // 结束手动检查
 
           const loadHistory = async () => { // 加载历史
             setHistoryBusy(true); setHistoryError(''); // 进入加载
             try { // 捕获失败
-              const response = await fetch(hostRoute(`${OPENCODE_ROUTE}/history?limit=20`), { headers: { accept: 'application/json' } }); // 请求历史
+              const response = await fetch(hostRoute(`${OPENCODE_ROUTE}/history?limit=20`), { headers: { accept: 'application/json' }, signal: requestSignal(scope) }); // 请求历史，带超时与卸载取消
               const payload = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` })); // 解析响应
+              if (scope.aborted) return; // 面板已卸载，不再写状态
               if (!response.ok || !payload.ok) throw new Error(payload.error || `HTTP ${response.status}（请求地址 ${response.url || hostRoute(`${OPENCODE_ROUTE}/history?limit=20`)}）`); // 检查状态并带上实际地址便于排查
               setHistory(payload.checks ?? []); setHasKey(payload.hasKey === true); props.onHistoryViewed(); // 保存并清除标记
             } catch (cause) { // 加载失败
+              if (scope.aborted) return; // 卸载取消导致的失败不显示
               setHistoryError(cause instanceof Error ? cause.message : String(cause)); // 显示错误
             } finally { // 结束加载
-              setHistoryBusy(false); // 恢复按钮
+              if (!scope.aborted) setHistoryBusy(false); // 仍挂载时才恢复按钮
             } // 结束加载
           }; // 结束历史加载
 
           const loadStatus = async () => { // 读取最近状态
             try { // 捕获失败
-              const response = await fetch(hostRoute(`${OPENCODE_ROUTE}/status`), { headers: { accept: 'application/json' } }); // 请求状态
+              const response = await fetch(hostRoute(`${OPENCODE_ROUTE}/status`), { headers: { accept: 'application/json' }, signal: requestSignal(scope) }); // 请求状态，带超时与卸载取消
               const payload = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` })); // 解析响应
+              if (scope.aborted) return; // 面板已卸载，不再写状态
               if (!response.ok || !payload.ok) throw new Error(payload.error || `HTTP ${response.status}（请求地址 ${response.url || hostRoute(`${OPENCODE_ROUTE}/status`)}）`); // 检查状态并带上实际地址便于排查
               if (payload.status) { setCurrent(payload.status); setHasKey(payload.hasKey === true); } // 保存状态
             } catch (cause) { // 状态读取失败
+              if (scope.aborted) return; // 卸载取消导致的失败不显示
               setError((previous) => previous.length > 0 ? previous : (cause instanceof Error ? cause.message : String(cause))); // 不覆盖检查错误
             } // 结束异常
           }; // 结束状态读取
 
           React.useEffect(() => { // 打开时初始化
-            if (started.current) return; // 只执行一次
+            if (started.current) return undefined; // 只执行一次
             started.current = true; // 标记已执行
-            if (props.view === 'history') loadHistory(); // 历史视图直接加载
-            else { // 检查视图
-              loadStatus(); // 读取最近状态
-              if (props.autoCheck) runCheck(); // 按需自动检查
-            } // 结束检查视图分支
+            if (props.view === 'history') { // 历史视图
+              loadHistory(); // 直接加载历史
+              return undefined; // 不需要额外的 effect 清理
+            } // 结束历史视图分支
+            (async () => { // 先读状态再检查，避免状态接口晚到覆盖本次检查结果
+              await loadStatus(); // 读取最近快照
+              if (scope.aborted) return; // 面板已卸载就不再发起检查
+              if (props.autoCheck) await runCheck(); // 按需自动检查
+            })(); // 立即执行
+            return undefined; // 请求取消由请求作用域负责
           }, []); // 只依赖首次挂载
 
           React.useEffect(() => { // Escape 关闭
@@ -1507,17 +1562,20 @@ window.__ModuleLoader__.load({
           const [orgDraft, setOrgDraft] = React.useState(() => { try { return window.localStorage.getItem(OPENCODE_ORG_KEY) ?? ''; } catch (error) { return ''; } }); // 团队工作区 id
           const [showAdvanced, setShowAdvanced] = React.useState(false); // 高级选项是否展开
           const started = React.useRef(false); // 防止重复自动查询
+          const scope = useRequestScope(); // 面板级取消信号，卸载时中止在飞请求
 
           const load = async () => { // 查询一次用量
             setBusy(true); setError(''); // 进入查询
             try { // 捕获失败
-              const payload = await props.runUsage({ apiKey: apiKey.trim(), usageUrl: urlDraft.trim(), fallbackUrl: fallbackDraft.trim(), orgId: orgDraft.trim() }); // 交给 Host 路由
+              const payload = await props.runUsage({ apiKey: apiKey.trim(), usageUrl: urlDraft.trim(), fallbackUrl: fallbackDraft.trim(), orgId: orgDraft.trim(), signal: scope }); // 交给 Host 路由，带上本面板的取消信号
+              if (scope.aborted) return; // 面板已卸载，不再写状态
               setData(payload); setApiKey(''); // 保存读数并清空 Key
               if (Array.isArray(payload.errors) && payload.errors.length > 0) setError(payload.errors.join('；')); // 部分来源失败也要告知
             } catch (cause) { // 查询失败
+              if (scope.aborted) return; // 卸载取消导致的失败不显示
               setError(cause instanceof Error ? cause.message : String(cause)); // 显示原因
             } finally { // 结束查询
-              setBusy(false); // 恢复按钮
+              if (!scope.aborted) setBusy(false); // 仍挂载时才恢复按钮
             } // 结束查询
           }; // 结束查询函数
           const loadRef = React.useRef(load); loadRef.current = load; // 自动查询使用最新闭包
@@ -1599,28 +1657,32 @@ window.__ModuleLoader__.load({
           const [busy, setBusy] = React.useState(false); // 统计中
           const [error, setError] = React.useState(''); // 错误文案
           const started = React.useRef(false); // 防止重复自动加载
+          const scope = useRequestScope(); // 面板级取消信号，卸载时中止在飞请求
 
           const load = async (force = false) => { // 拉一次统计
             setBusy(true); setError(''); // 进入加载态
             try { // 捕获失败
               const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'; // 浏览器所在时区，周期边界按它算，不再误引宠物组件的 tokenUsageRef
               const query = `timeZone=${encodeURIComponent(zone)}${force ? '&force=1' : ''}`; // 查询串
-              const response = await fetch(hostRoute(`${TOKEN_USAGE_ROUTE}?${query}`), { headers: { accept: 'application/json' } }); // 请求统计路由
+              const response = await fetch(hostRoute(`${TOKEN_USAGE_ROUTE}?${query}`), { headers: { accept: 'application/json' }, signal: requestSignal(scope, SCAN_TIMEOUT_MS) }); // 请求统计路由，带超时与卸载取消
               const payload = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` })); // 解析响应
+              if (scope.aborted) return; // 面板已卸载，不再写状态
               if (!response.ok || !payload.ok) throw new Error(payload.error || `HTTP ${response.status}`); // 检查状态并带上原因
               setData(payload); // 保存结果
               if (props.handleRef) props.handleRef.current = { summarize: () => buildUsageSummary(payload, t) }; // 交给宠物，让它能直接用同一份统计冒泡
             } catch (cause) { // 统计失败
+              if (scope.aborted) return; // 卸载取消导致的失败不显示
               setError(cause instanceof Error ? cause.message : String(cause)); // 显示原因
             } finally { // 结束
-              setBusy(false); // 恢复按钮
+              if (!scope.aborted) setBusy(false); // 仍挂载时才恢复按钮
             } // 结束异常
           }; // 结束加载
 
           React.useEffect(() => { // 打开时统计一次
-            if (started.current) return; // 只执行一次
+            if (started.current) return undefined; // 只执行一次
             started.current = true; // 标记已执行
             load(); // 触发统计
+            return () => { if (props.handleRef) props.handleRef.current = null; }; // 面板关闭后清掉摘要句柄，避免空闲播报复用旧数据
           }, []); // 只依赖首次挂载
 
           React.useEffect(() => { // Escape 关闭
@@ -1735,39 +1797,50 @@ window.__ModuleLoader__.load({
           const started = React.useRef(false); // 防止重复自动加载
           const runSeq = React.useRef(0); // 计算序号，丢弃被新一轮取代的旧结果，避免拿到上一筛选的结论
           const serverVendor = React.useRef(''); // 服务端实际使用的供应商（空筛选时它会自动回落到用量最大的那个）
+          const lastFilterRef = React.useRef(`${vendor}|${model}`); // 最近一次已发起的筛选组合，首次渲染记为当前组合
+          const scope = useRequestScope(); // 面板级取消信号，卸载时中止在飞请求
 
           const analyze = async (force = false) => { // 拉一次分析结果
             const seq = (runSeq.current += 1); // 本轮序号
+            lastFilterRef.current = `${vendor}|${model}`; // 记下本轮筛选组合，筛选 effect 不再为同组合重复发请求
             setBusy(true); setError(''); // 进入计算态
             try { // 捕获失败
               const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'; // 浏览器所在时区
               const query = `timeZone=${encodeURIComponent(zone)}&vendor=${encodeURIComponent(vendor)}&model=${encodeURIComponent(model)}${force ? '&force=1' : ''}`; // 查询串带上筛选
-              const response = await fetch(hostRoute(`${OPENCODE_ANALYSIS_PATH}?${query}`), { headers: { accept: 'application/json' } }); // 请求分析路由
+              const response = await fetch(hostRoute(`${OPENCODE_ANALYSIS_PATH}?${query}`), { headers: { accept: 'application/json' }, signal: requestSignal(scope, SCAN_TIMEOUT_MS) }); // 请求分析路由，带超时与卸载取消
               const payload = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` })); // 解析响应
+              if (scope.aborted) return; // 面板已卸载，不再写状态
               if (!response.ok || !payload.ok) throw new Error(payload.error || `HTTP ${response.status}`); // 检查状态并带上原因
-              serverVendor.current = typeof payload.vendor === 'string' ? payload.vendor : ''; // 记下服务端实际使用的供应商
-              if (!vendor) setVendor(serverVendor.current); // 没选供应商时让下拉跟随用量最大的那个，下一轮按它重算
               if (seq !== runSeq.current) return; // 已有更新的一轮在跑，丢弃这次结果
+              serverVendor.current = typeof payload.vendor === 'string' ? payload.vendor : ''; // 记下服务端实际使用的供应商
+              if (!vendor && serverVendor.current.length > 0) { // 没选供应商时让下拉跟随用量最大的那个
+                lastFilterRef.current = `${serverVendor.current}|${model}`; // 先记下回填后的组合，避免筛选 effect 再发一轮
+                setVendor(serverVendor.current); // 回填下拉选择
+              } // 结束回填
               setData(payload); // 保存结果
             } catch (cause) { // 分析失败
+              if (scope.aborted) return; // 卸载取消导致的失败不显示
               if (seq === runSeq.current) setError(cause instanceof Error ? cause.message : String(cause)); // 只让最新一轮显示原因
             } finally { // 结束
-              if (seq === runSeq.current) setBusy(false); // 只有最新一轮才恢复按钮
+              if (!scope.aborted && seq === runSeq.current) setBusy(false); // 仍挂载且是最新一轮才恢复按钮
             } // 结束异常
           }; // 结束分析
 
           const refresh = async () => { // 先取一次读数再分析
             setReading(true); setError(''); // 进入读取态
             try { // 捕获失败
-              const payload = await props.runUsage({}); // 用已保存的 Key 读取最新额度
+              const payload = await props.runUsage({ signal: scope }); // 用已保存的 Key 读取最新额度，带上本面板的取消信号
+              if (scope.aborted) return; // 面板已卸载，不再继续
               setNeedKey(payload.hasKey !== true); // 记录 Key 状态
               if (Array.isArray(payload.errors) && payload.errors.length > 0) setError(payload.errors.join('；')); // 部分来源失败也要告知
             } catch (cause) { // 读取失败
+              if (scope.aborted) return; // 卸载取消导致的失败不显示
               setError(cause instanceof Error ? cause.message : String(cause)); // 显示原因
             } finally { // 结束
-              setReading(false); // 恢复按钮
+              if (!scope.aborted) setReading(false); // 仍挂载时才恢复按钮
             } // 结束异常
-            await analyze(); // 无论读数成败都用现有缓存分析一次
+            if (scope.aborted) return; // 卸载后不再发起分析
+            await analyzeRef.current(); // 用最新筛选重算，避免旧闭包拿到切换前的 vendor/model
           }; // 结束刷新
 
           const analyzeRef = React.useRef(analyze); analyzeRef.current = analyze; // 自动加载使用最新闭包
@@ -1780,9 +1853,11 @@ window.__ModuleLoader__.load({
           }, []); // 只依赖首次挂载
 
           React.useEffect(() => { // 切换筛选后重新分析
-            if (!started.current) return; // 首次由上面的 effect 负责
+            if (!started.current) return undefined; // 首次由上面的 effect 负责
+            if (`${vendor}|${model}` === lastFilterRef.current) return undefined; // 同组合已发起过（含自动回填），不重复请求
             setData(null); // 先清掉旧结论，免得旧筛选的数字讲新筛选的故事
             analyzeRef.current(); // 按新筛选重算
+            return undefined; // 不返回清理函数
           }, [vendor, model]); // 依赖筛选条件
 
           React.useEffect(() => { try { window.localStorage.setItem(OPENCODE_ANALYSIS_VENDOR_KEY, vendor); } catch (error) { /* 忽略存储失败 */ } }, [vendor]); // 记住所选供应商
@@ -1888,6 +1963,8 @@ window.__ModuleLoader__.load({
           const [bubble, setBubble] = React.useState(null);
           const [anim, setAnim] = React.useState({ name: 'idle', tick: 0, frame: 0 }); // frame：v4 帧表当前帧
           const drag = React.useRef(null);
+          const dragFrame = React.useRef(null); // 拖动帧的取消函数，同一帧只排一次渲染
+          const dragPending = React.useRef(null); // 拖动时等待落地的位置
           const bubbleTimer = React.useRef(null);
           const animTimer = React.useRef(null);
           const animRef = React.useRef('idle');
@@ -1917,6 +1994,8 @@ window.__ModuleLoader__.load({
           const [eventReport, setEventReport] = React.useState(() => { try { return window.localStorage.getItem(EVENT_REPORT_KEY) !== '0'; } catch (error) { return true; } }); // 事件播报开关，默认开
           const eventReportRef = React.useRef(eventReport); eventReportRef.current = eventReport; // 轮询回调里读最新开关，避免闭包拿到旧值
           const tokenUsageRef = React.useRef(null); // Token 统计面板的摘要句柄，面板开着时播报直接复用它的数据
+          const runningProbeRef = React.useRef(null); // 会话运行探测缓存，快照没变就不重复遍历
+          if (runningProbeRef.current === null) runningProbeRef.current = createSessionRunningProbe(ctx); // 首次渲染创建探测函数
           const busyOverlaysRef = React.useRef(false); // 任一浮层或弹窗开着；赋值放在所有面板状态声明之后，避免暂时性死区
           const [unseen, setUnseen] = React.useState(() => { try { return window.localStorage.getItem(OPENCODE_UNSEEN_KEY) === '1'; } catch (error) { return false; } }); // 未查看变动标记
           const [autoHours, setAutoHours] = React.useState(() => { try { const value = Number(window.localStorage.getItem(OPENCODE_AUTO_KEY)); return value === 6 || value === 24 ? value : 0; } catch (error) { return 0; } }); // 自动检查间隔
@@ -2003,14 +2082,24 @@ window.__ModuleLoader__.load({
           }; // 结束结果通知
 
           const showUsageRecap = () => { // 取一次统计并用气泡播报一句
+            const emit = (lines) => { // 用统一口径把摘要拼成气泡
+              if (!Array.isArray(lines) || lines.length === 0) return; // 没内容不播
+              showBubbleValue({ text: `${t('tkIdleBubble')}\n${lines.slice(0, 2).join('\n')}\n\n${t('tkIdleBubbleHint')}` }, 15000); // 最多三行，保持简短；引导的是右键菜单
+            }; // 结束气泡拼装
+            const handle = tokenUsageRef.current; // Token 用量面板开着时会挂上摘要句柄
+            if (handle !== null && typeof handle.summarize === 'function') { // 面板已有现成统计
+              try { // 摘要句柄异常时退回重新请求
+                emit(handle.summarize()); // 直接复用面板结果，不再发请求
+                return; // 复用成功就结束
+              } catch (error) { /* 句柄失效就继续走下面的请求 */ } // 结束异常兜底
+            } // 结束复用分支
             const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'; // 浏览器所在时区
-            fetch(hostRoute(`${TOKEN_USAGE_ROUTE}?timeZone=${encodeURIComponent(zone)}&period=day`), { headers: { accept: 'application/json' } }) // 只取本日周期，序列不必传
+            fetch(hostRoute(`${TOKEN_USAGE_ROUTE}?timeZone=${encodeURIComponent(zone)}&period=day`), { headers: { accept: 'application/json' }, signal: requestSignal(undefined, SCAN_TIMEOUT_MS) }) // 只取本日周期，序列不必传，带扫描超时
               .then((response) => response.json().catch(() => ({ ok: false }))) // 解析失败按空处理
               .then((payload) => { // 拿到结果
                 if (!payload?.ok) return; // 失败就这次不播
                 const lines = buildUsageSummary(payload, t); // 拼成短句
-                if (lines.length === 0) return; // 没内容不播
-                showBubbleValue({ text: `${t('tkIdleBubble')}\n${lines.slice(0, 2).join('\n')}\n\n${t('tkIdleBubbleHint')}` }, 15000); // 最多三行，保持简短；引导的是右键菜单
+                emit(lines); // 播报摘要
               }) // 结束成功分支
               .catch(() => undefined); // 网络失败静默
           }; // 结束播报
@@ -2018,7 +2107,7 @@ window.__ModuleLoader__.load({
           const dshActivity = () => { // 读主界面是否有人正在用 DSH，返回理由字符串（空串表示空闲）
             if (typeof document === 'undefined') return 'background'; // 没有 DOM 就当在后台
             if (document.visibilityState === 'hidden') return 'hidden'; // 页面在后台
-            if (anySessionRunning(ctx)) return 'running'; // 会话服务是最稳的信号：其他面板或后台跑起来也算忙，不依赖 DOM 标记
+            if (runningProbeRef.current()) return 'running'; // 会话服务是最稳的信号：其他面板或后台跑起来也算忙，不依赖 DOM 标记
             const dash = document.querySelector('.dspet-root')?.parentElement; // 桌宠的挂载容器，也就是整个主界面
             if (!dash) return ''; // 还没挂载好就不判
             if (dash.querySelector('[aria-busy="true"]')) return 'busy'; // 有元素正在忙碌（发送中、加载中）
@@ -2028,9 +2117,9 @@ window.__ModuleLoader__.load({
             return ''; // 都没命中就是空闲
           }; // 结束活动检测
 
-          const runOpenCodeCheck = async (apiKey, silent = false) => { // 调用 Host 检查路由
+          const runOpenCodeCheck = async (apiKey, silent = false, signal) => { // 调用 Host 检查路由
             const trimmed = typeof apiKey === 'string' ? apiKey.trim() : ''; // 统一 Key 输入
-            const response = await fetch(hostRoute(`${OPENCODE_ROUTE}/check`), { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(trimmed.length > 0 ? { apiKey: trimmed } : {}) }); // 发起检查
+            const response = await fetch(hostRoute(`${OPENCODE_ROUTE}/check`), { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(trimmed.length > 0 ? { apiKey: trimmed } : {}), signal: requestSignal(signal, CHECK_TIMEOUT_MS) }); // 发起检查，带超时与调用方取消
             const payload = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` })); // 解析响应
             if (!response.ok || !payload.ok) throw new Error(payload.error || `HTTP ${response.status}（请求地址 ${response.url || hostRoute(`${OPENCODE_ROUTE}/check`)}）`); // 检查状态并带上实际地址便于排查
             if (!silent) notifyOpenCode(payload); // 后台检查才弹气泡
@@ -2043,10 +2132,13 @@ window.__ModuleLoader__.load({
           const runOpenCodeUsage = async (options = {}) => { // 调用 Host 额度路由
             const body = {}; // 只带非空字段，避免覆盖已保存的 Key 与来源
             if (typeof options.apiKey === 'string' && options.apiKey.trim().length > 0) body.apiKey = options.apiKey.trim(); // 本次输入的 Key
-            if (typeof options.usageUrl === 'string' && options.usageUrl.trim().length > 0) body.usageUrl = options.usageUrl.trim(); // 自定义来源
-            if (typeof options.fallbackUrl === 'string' && options.fallbackUrl.trim().length > 0) body.fallbackUrl = options.fallbackUrl.trim(); // 备用来源
-            if (typeof options.orgId === 'string' && options.orgId.trim().length > 0) body.orgId = options.orgId.trim(); // 团队工作区 id
-            const response = await fetch(hostRoute(`${OPENCODE_ROUTE}/usage`), { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout ? AbortSignal.timeout(30000) : undefined }); // 发起额度查询
+            const usageUrl = typeof options.usageUrl === 'string' ? options.usageUrl.trim() : readStored(OPENCODE_USAGE_URL_KEY).trim(); // 未显式传入时沿用面板保存的自定义来源
+            if (usageUrl.length > 0) body.usageUrl = usageUrl; // 自定义来源
+            const fallbackUrl = typeof options.fallbackUrl === 'string' ? options.fallbackUrl.trim() : readStored(OPENCODE_USAGE_FALLBACK_KEY).trim(); // 未显式传入时沿用面板保存的备用来源
+            if (fallbackUrl.length > 0) body.fallbackUrl = fallbackUrl; // 备用来源
+            const orgId = typeof options.orgId === 'string' ? options.orgId.trim() : readStored(OPENCODE_ORG_KEY).trim(); // 未显式传入时沿用面板保存的团队工作区 id
+            if (orgId.length > 0) body.orgId = orgId; // 团队工作区 id
+            const response = await fetch(hostRoute(`${OPENCODE_ROUTE}/usage`), { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(body), signal: requestSignal(options.signal) }); // 发起额度查询，带超时与调用方取消
             const payload = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` })); // 解析响应
             if (!response.ok || !payload.ok) throw new Error(payload.error || `HTTP ${response.status}（请求地址 ${response.url || hostRoute(`${OPENCODE_ROUTE}/usage`)}）`); // 检查状态并带上实际地址便于排查
             return payload; // 返回给面板
@@ -2130,6 +2222,10 @@ window.__ModuleLoader__.load({
                 clearTimeout(animTimer.current);
                 animTimer.current = null;
               }
+              if (dragFrame.current !== null) { // 卸载时取消还没落地的拖动帧
+                dragFrame.current(); // 调用对应的取消函数
+                dragFrame.current = null; // 清掉句柄
+              } // 结束拖动帧清理
             },
             [],
           );
@@ -2222,7 +2318,7 @@ window.__ModuleLoader__.load({
               const now = Date.now(); // 当前时刻
               // 直接扫整个文档：会话可能渲染在任意面板或工作区里，只盯着桌宠的父节点会漏掉
               const scope = typeof document.querySelector === 'function' ? document : null; // document 本身就是可查询的根
-              const next = readDshPhase(scope, anySessionRunning(ctx)); // 本次读数：会话服务优先，DOM 兜底
+              const next = readDshPhase(scope, runningProbeRef.current(), phaseRef.current.running); // 本次读数：会话服务优先，DOM 兜底；空闲稳定期跳过失败标记查询
               const event = diffDshPhase(phaseRef.current, next, sawFailureRef.current); // 与上次比出的边沿，带上本轮是否出过错
               if (next.running) { if (next.failed) sawFailureRef.current = true; } else sawFailureRef.current = false; // 跑的过程中记下出错，结束时据此判成败
               phaseRef.current = next; // 记住本次读数
@@ -2364,9 +2460,36 @@ window.__ModuleLoader__.load({
 
           React.useEffect(() => { if (monitorMenuOpen === false) setSubmenuPos({ x: 0, y: 0, ready: false }); }, [monitorMenuOpen]); // 收起后清掉旧坐标，下次重新测量
 
+          const scheduleDragFrame = (callback) => { // 安排下一帧执行；没有 rAF 的宿主退回 16ms 定时器
+            if (typeof window.requestAnimationFrame === 'function') { // 支持原生帧回调
+              const id = window.requestAnimationFrame(callback); // 下一帧执行
+              return () => window.cancelAnimationFrame(id); // 返回取消函数
+            } // 结束原生分支
+            const id = setTimeout(callback, 16); // 旧宿主用定时器近似一帧
+            return () => clearTimeout(id); // 返回取消函数
+          }; // 结束帧调度
+          const applyDragPosition = (next) => { // 拖动中的位置更新：每帧最多写一次状态
+            dragPending.current = next; // 记下最新目标位置
+            if (dragFrame.current !== null) return; // 本帧已经排过更新
+            dragFrame.current = scheduleDragFrame(() => { // 下一帧落地最新位置
+              dragFrame.current = null; // 清掉帧句柄
+              const pending = dragPending.current; // 取出最新位置
+              dragPending.current = null; // 清空待落地位置
+              if (pending !== null) setPosition(pending); // 一帧只触发一次渲染
+            }); // 结束帧调度
+          }; // 结束拖动位置更新
+          const cancelDragFrame = () => { // 丢弃还没落地的拖动更新
+            if (dragFrame.current !== null) { // 有排队的帧
+              dragFrame.current(); // 调用对应的取消函数
+              dragFrame.current = null; // 清掉句柄
+            } // 结束取消
+            dragPending.current = null; // 丢掉未落地的中间位置
+          }; // 结束取消拖动帧
+
           const onPointerDown = (event) => {
             if (event.button !== undefined && event.button !== 0) return;
             event.stopPropagation(); // 按下就截住：拖动归宠物，避开帧级浮层的拖拽/选中逻辑
+            cancelDragFrame(); // 丢弃上一轮可能残留的拖动帧
             drag.current = {
               pointerId: event.pointerId,
               startX: event.clientX,
@@ -2390,9 +2513,7 @@ window.__ModuleLoader__.load({
             const dy = event.clientY - state.startY;
             if (!state.moved && Math.hypot(dx, dy) < 5) return;
             state.moved = true;
-            setPosition(
-              clampPosition(state.startRight - dx, state.startBottom - dy),
-            );
+            applyDragPosition(clampPosition(state.startRight - dx, state.startBottom - dy)); // 只记最新位置，下一帧再渲染
           };
 
           const onPointerUp = (event) => {
@@ -2406,6 +2527,7 @@ window.__ModuleLoader__.load({
               /* ignore */
             }
             if (state.moved) {
+              cancelDragFrame(); // 丢弃未落地的中间位置
               const final = clampPosition(
                 state.startRight - (event.clientX - state.startX),
                 state.startBottom - (event.clientY - state.startY),
@@ -2418,6 +2540,7 @@ window.__ModuleLoader__.load({
           };
 
           const onPointerCancel = () => {
+            cancelDragFrame(); // 指针被系统打断时也丢掉未落地的拖动位置
             drag.current = null;
           };
 
@@ -2432,6 +2555,7 @@ window.__ModuleLoader__.load({
             event.stopPropagation(); // 不影响上层浮层
             setMonitorMenuOpen(false); // 每次右键先收起监控子菜单
             drag.current = null; // 取消可能已开始的拖拽，避免随后 pointerup 触发摸头
+            cancelDragFrame(); // 丢弃还没落地的拖动位置
             // 先按点击位置落点，等真实渲染出尺寸后由菜单自己的 effect 收进视口
             setMenu({ x: event.clientX, y: event.clientY, ready: false }); // ready=false 时菜单隐形测量
           }; // 结束右键处理

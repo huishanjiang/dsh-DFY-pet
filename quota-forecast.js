@@ -145,20 +145,33 @@ export function classifyModels(list, models) { // 判定模型归属
  */
 function buildSamples(history, rows, vendor) { // 相邻读数对齐
   const samples = { rolling: [], weekly: [], monthly: [] }; // 三个窗口的样本
+  const sorted = rows.filter((row) => row.vendor === vendor).sort((left, right) => left.time - right.time); // 只看当前供应商并按时间排序，好做区间求和
+  const totalPrefix = new Array(sorted.length + 1).fill(0); // 前缀 token 和
+  const callPrefix = new Array(sorted.length + 1).fill(0); // 前缀调用次数
+  for (let index = 0; index < sorted.length; index += 1) { // 预计算前缀和
+    totalPrefix[index + 1] = totalPrefix[index] + sorted[index].total; // 累加 token
+    callPrefix[index + 1] = callPrefix[index] + 1; // 每行算一次调用
+  } // 结束前缀和
+  const lowerBound = (time) => { // 二分找第一条 time >= 目标 的记录
+    let low = 0; // 左闭区间
+    let high = sorted.length; // 右开区间
+    while (low < high) { // 收敛到唯一答案
+      const middle = (low + high) >> 1; // 取中点
+      if (sorted[middle].time < time) low = middle + 1; // 中点太早，向右找
+      else high = middle; // 中点够晚，向左收
+    } // 结束二分
+    return low; // 第一条不早于目标的记录下标
+  }; // 结束二分查找
   let lastAt = null; // 最后一次读数的时间
   for (let index = 1; index < history.length; index += 1) { // 逐对相邻读数
     const prev = history[index - 1]; // 较早的读数
     const next = history[index]; // 较新的读数
     if (typeof prev?.at !== 'number' || typeof next?.at !== 'number' || next.at <= prev.at) continue; // 时间异常就跳过
     const gapMs = next.at - prev.at; // 两次读数间隔
-    let total = 0; // 区间内的 token 用量
-    let calls = 0; // 区间内的调用次数
-    for (const row of rows) { // 扫描用量记录
-      if (row.vendor !== vendor) continue; // 只看当前供应商
-      if (row.time < prev.at || row.time >= next.at) continue; // 只算落在区间里的
-      total += row.total; // 累加 token
-      calls += 1; // 累加调用次数
-    } // 结束扫描
+    const start = lowerBound(prev.at); // 区间起点对应的第一条记录
+    const end = lowerBound(next.at); // 区间终点（不含）对应的第一条记录
+    const total = totalPrefix[end] - totalPrefix[start]; // 区间内的 token 用量
+    const calls = callPrefix[end] - callPrefix[start]; // 区间内的调用次数
     for (const window of ANALYSIS_WINDOWS) { // 逐窗口造样本
       const before = prev.windows?.[window.key]; // 旧读数
       const after = next.windows?.[window.key]; // 新读数
@@ -170,15 +183,11 @@ function buildSamples(history, rows, vendor) { // 相邻读数对齐
       samples[window.key].push({ at: next.at, dp: afterPct - beforePct, total, calls, gapMs, resetsAt: after?.resetsAt ?? null }); // 存样本
     } // 结束窗口循环
   } // 结束相邻循环
-  if (history.length > 0) lastAt = history[history.length - 1]?.at ?? null; // 最后一次读数的时间
-  let sinceLast = 0; // 最后一次读数之后的用量
-  let sinceCalls = 0; // 最后一次读数之后的调用次数
-  for (const row of rows) { // 逐条扫用量
-    if (row.vendor !== vendor) continue; // 只看当前供应商
-    if (lastAt !== null && row.time < lastAt) continue; // 早于最后一次读数的部分已经算进样本
-    sinceLast += row.total; // 累加 token
-    sinceCalls += 1; // 累加调用次数
-  } // 结束扫描
+  const rawLastAt = history.length > 0 ? history[history.length - 1]?.at ?? null : null; // 最后一次读数的原始时间
+  lastAt = typeof rawLastAt === 'number' && Number.isFinite(rawLastAt) ? rawLastAt : null; // 非法时间当作没有读数
+  const sinceStart = lastAt === null ? 0 : lowerBound(lastAt); // 最后一次读数之后的起点
+  const sinceLast = totalPrefix[sorted.length] - totalPrefix[sinceStart]; // 最后一次读数之后的用量
+  const sinceCalls = callPrefix[sorted.length] - callPrefix[sinceStart]; // 最后一次读数之后的调用次数
   return { samples, sinceLast, sinceCalls, lastAt }; // 返回样本与后续用量
 } // 结束样本构建
 

@@ -37,7 +37,6 @@ export function apply(ctx) { // 注册监控路由
   // 会话查询服务不写进 inject：万一宿主没挂载这个服务，也只是用量面板不可用，桌宠本身照常工作。
   const readSessionQuery = () => (typeof ctx.get === 'function' ? ctx.get('sessionQuery') : ctx.sessionQuery); // 延迟取会话查询服务
   const routes = ctx.connection.fetch; // Host 认证路由注册表
-  let queue = Promise.resolve(); // 串行化检查，避免并发写快照
   const sessionActivity = new Map(); // 会话 id 到最近一次事件时间：用量统计据此跳过很久没动静的会话，不必每次重放全部日志
   try { // 宿主没有会话事件通道时只是退化成全量扫描，不影响结果
     ctx.effect(() => ctx.on('session/event', (session, event) => { // 订阅所有会话事件，只记时间
@@ -47,11 +46,16 @@ export function apply(ctx) { // 注册监控路由
       if (time > (sessionActivity.get(id) ?? 0)) sessionActivity.set(id, time); // 只往前推进，乱序事件不会把时间改小
     }), 'deepseek-pet: session activity'); // 交给插件生命周期统一注销
   } catch (error) { /* 没有事件通道就退化成全量扫描 */ }
-  const enqueue = (task) => { // 把任务接入串行队列
-    const run = queue.then(task, task); // 前一个任务结束后执行
-    queue = run.then(() => undefined, () => undefined); // 吞掉错误以保持队列
-    return run; // 返回本次结果
-  }; // 结束队列包装
+  const createQueue = () => { // 每条队列只串行化会写同一类文件的任务，互不阻塞
+    let tail = Promise.resolve(); // 上一条任务的收尾
+    return (task) => { // 把任务接入这条串行队列
+      const run = tail.then(task, task); // 前一条任务结束后再执行
+      tail = run.then(() => undefined, () => undefined); // 吞掉错误以保持队列
+      return run; // 返回本次结果
+    }; // 结束队列包装
+  }; // 结束队列构造
+  const enqueueCheck = createQueue(); // 模型检查会读写快照并算差异，必须独占快照目录
+  const enqueueUsage = createQueue(); // 额度查询会追加 usage.json 历史，必须独占该文件
   const resolveKey = async () => { // 读取已保存的 OpenCode Key
     const resolved = await credentials.resolve(KEY_REF); // 从凭据服务读取
     return typeof resolved?.value === 'string' ? resolved.value : ''; // 返回非空字符串
@@ -81,7 +85,7 @@ export function apply(ctx) { // 注册监控路由
         if (provided.length > MAX_KEY_LENGTH) return errorResponse(new Error('API Key 过长'), 400); // 拒绝超长 Key
         await storeKey(provided); // 保存非空 Key
         const apiKey = provided.length > 0 ? provided : await resolveKey(); // 本次使用的 Key
-        const result = await enqueue(() => performCheck({ apiKey, signal: request.signal })); // 串行执行检查
+        const result = await enqueueCheck(() => performCheck({ apiKey, signal: request.signal })); // 只与其它检查串行，不阻塞额度与分析
         return jsonResponse({ ...result, hasKey: apiKey.length > 0 }); // 返回结果与 Key 状态
       } catch (error) { // 检查失败
         return errorResponse(error, 502); // 以 502 返回原因
@@ -142,7 +146,7 @@ export function apply(ctx) { // 注册监控路由
           if (candidate.length === 0) continue; // 未填写就跳过
           normalizeWebOrigin(candidate); // 非法地址直接抛 400
         } // 结束地址校验
-        const result = await enqueue(() => performUsageCheck({ apiKey, explicitKey: provided.length > 0, signal: request.signal, usageUrl, fallbackUrl, orgId })); // 串行查询，并告知这次 Key 是用户现填的还是读取的
+        const result = await enqueueUsage(() => performUsageCheck({ apiKey, explicitKey: provided.length > 0, signal: request.signal, usageUrl, fallbackUrl, orgId })); // 只与其它额度查询串行，并告知这次 Key 是用户现填的还是读取的
         return jsonResponse({ ok: true, ...result }); // 返回三窗口额度与来源
       } catch (error) { // 查询失败
         const status = error instanceof UsageInputError ? 400 : 502; // 参数问题用 400，上游故障用 502
@@ -166,7 +170,7 @@ export function apply(ctx) { // 注册监控路由
         const vendor = (url.searchParams.get('vendor') ?? '').slice(0, 128); // 可选：只统计某个供应商
         const model = (url.searchParams.get('model') ?? '').slice(0, 128); // 可选：只统计某个模型
         const period = (url.searchParams.get('period') ?? '').slice(0, 16); // 可选：只算某个周期，气泡只取本日时用
-        const result = await collectTokenUsage(sessionQuery, { timeZone, force, vendor, model, lastActivity: sessionActivity }); // 聚合会话日志里的用量，带上活动时间表以跳过冷会话
+        const result = await collectTokenUsage(sessionQuery, { timeZone, force, vendor, model, period, lastActivity: sessionActivity }); // 聚合会话日志里的用量，带上活动时间表以跳过冷会话，并把周期下传只算需要的部分
         const trimmed = period.length > 0 && result.periods[period] !== undefined ? { ...result, periods: { [period]: result.periods[period] } } : result; // 只保留指定周期，省掉没用到的序列
         return jsonResponse({ ok: true, ...trimmed }); // 返回统计结果
       } catch (error) { // 统计失败
@@ -189,7 +193,7 @@ export function apply(ctx) { // 注册监控路由
         const force = url.searchParams.get('force') === '1'; // 是否跳过会话日志缓存
         const vendor = (url.searchParams.get('vendor') ?? '').slice(0, 128); // 供应商筛选
         const model = (url.searchParams.get('model') ?? '').slice(0, 128); // 模型筛选
-        const result = await enqueue(() => analyzeQuota(sessionQuery, { timeZone, force, vendor, model, lastActivity: sessionActivity })); // 串行执行，带上活动时间表，避免与读数的写入互相踩
+        const result = await analyzeQuota(sessionQuery, { timeZone, force, vendor, model, lastActivity: sessionActivity }); // 只读快照与额度缓存（都靠原子替换落盘），不再排网络检查的队
         return jsonResponse({ ok: true, ...result }); // 返回预估结果
       } catch (error) { // 分析失败
         return errorResponse(error, 500); // 以 500 返回原因

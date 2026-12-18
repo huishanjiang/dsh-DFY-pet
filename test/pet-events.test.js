@@ -92,6 +92,18 @@ test('readDshPhase：有 data-error 就标记失败', () => {
   assert.equal(readDshPhase(fakeScope({ running: true, failed: true })).failed, true);
 });
 
+test('readDshPhase：空闲稳定期跳过失败标记查询，服务说在跑时跳过 DOM 运行标记', () => {
+  const queried = []; // 记录实际查询过的选择器
+  const scope = { querySelector: (selector) => { queried.push(selector); return null; } };
+  const idle = readDshPhase(scope, false, false); // 上一次和这一次都不在跑
+  assert.equal(idle.failed, false);
+  assert.deepEqual(queried, ['[data-chat-running]']); // 只查一次运行标记，不查失败子串选择器
+  queried.length = 0; // 清空记录
+  const running = readDshPhase(scope, true, false); // 会话服务已说在跑
+  assert.equal(running.running, true);
+  assert.deepEqual(queried, ['[class*="turnErrorMessage"], [class*="turnErrorCode"]']); // 不再重复查 DOM 运行标记
+});
+
 test('diffDshPhase：只有运行状态发生边沿才算事件', () => {
   const idle = { online: true, running: false, failed: false };
   const running = { online: true, running: true, failed: false };

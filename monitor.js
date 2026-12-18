@@ -339,20 +339,73 @@ export async function listSnapshotFiles(dir = snapshotDir()) { // 列出快照�
 
 export async function readSnapshots(dir = snapshotDir(), limit = MAX_SNAPSHOTS) { // 读取最近快照
   const files = await listSnapshotFiles(dir); // 文件列表
-  const snapshots = []; // 结果
-  for (const file of files.slice(0, Math.max(limit, 1))) { // 限制数量
+  const selected = files.slice(0, Math.max(limit, 1)); // 限制数量
+  const results = await Promise.all(selected.map(async (file) => { // 并发读取，多个文件的 I/O 等待重叠
     try { // 读取单个文件
       const raw = await fs.readFile(path.join(dir, file), 'utf8'); // 读取文本
       const parsed = JSON.parse(raw); // 解析 JSON
       if (parsed && parsed.version === SNAPSHOT_VERSION && Array.isArray(parsed.models)) { // 校验版本
-        snapshots.push({ file, ...parsed }); // 保存
+        return { file, ...parsed }; // 保存有效快照
       } // 结束校验
+      return null; // 结构不符视为损坏
     } catch (error) { // 损坏文件
       /* 跳过损坏文件 */ // 不阻断历史
+      return null; // 损坏文件用空值占位
     } // 结束异常
-  } // 结束循环
-  return snapshots; // 返回快照
+  })); // 等全部读取结束
+  return results.filter((snapshot) => snapshot !== null); // 保持时间倒序并跳过损坏项
 } // 结束读取
+
+function historyEntryOf(snapshot) { // 从快照里抽出历史列表需要的精简字段
+  return { // 只保留界面展示与差异需要的字段
+    checkedAt: snapshot.checkedAt, // 检查时间
+    baseline: snapshot.baseline === true, // 是否基线
+    counts: snapshot.counts ?? { added: 0, removed: 0, changed: 0, total: 0 }, // 数量摘要
+    added: snapshot.diff?.added ?? [], // 新增
+    removed: snapshot.diff?.removed ?? [], // 移除
+    changed: snapshot.diff?.changed ?? [], // 变动
+    warnings: snapshot.warnings ?? [], // 警告
+  }; // 结束精简条目
+} // 结束历史条目生成
+
+function historyIndexPath(dir) { // 历史索引文件路径
+  return path.join(dir, HISTORY_INDEX_FILE); // 与快照同目录，便于一起清理
+} // 结束路径解析
+
+async function readHistoryIndex(dir) { // 读取轻量历史索引
+  try { // 文件缺失或损坏都当作没有索引
+    const parsed = JSON.parse(await fs.readFile(historyIndexPath(dir), 'utf8')); // 读出 JSON
+    if (!Array.isArray(parsed?.entries)) return null; // 结构不符当作没有索引
+    return parsed.entries.filter((entry) => entry !== null && typeof entry === 'object'); // 过滤脏条目
+  } catch (error) { // 读取失败
+    return null; // 让调用方决定回退还是重建
+  } // 结束容错
+} // 结束读取索引
+
+async function writeHistoryIndex(entries, dir) { // 原子写入历史索引
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 }); // 保证目录存在且仅本人可读
+  const target = historyIndexPath(dir); // 目标文件
+  const temp = path.join(dir, `.${HISTORY_INDEX_FILE}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`); // 临时文件
+  try { // 写入过程
+    await fs.writeFile(temp, JSON.stringify({ entries: entries.slice(0, MAX_SNAPSHOTS) }), { mode: 0o600 }); // 紧凑写入并限制条数
+    await fs.rename(temp, target); // 同目录原子替换
+  } catch (error) { // 写入失败
+    await fs.rm(temp, { force: true }); // 清理临时文件
+    throw error; // 交给调用方决定是否兜底
+  } // 结束异常
+} // 结束索引写入
+
+async function updateHistoryIndex(snapshot, dir) { // 把本次检查写进轻量历史索引
+  const existing = await readHistoryIndex(dir); // 先读旧索引
+  let entries; // 新的历史条目
+  if (existing !== null) { // 已有索引只需把本次放在最前面
+    entries = [historyEntryOf(snapshot), ...existing].slice(0, MAX_SNAPSHOTS); // 最新的排前面并限长
+  } else { // 首次启用或索引缺失
+    const snapshots = await readSnapshots(dir, MAX_SNAPSHOTS); // 从现有快照重建，保证旧历史不丢
+    entries = snapshots.map(historyEntryOf).slice(0, MAX_SNAPSHOTS); // 转成精简条目
+  } // 结束分支
+  await writeHistoryIndex(entries, dir); // 原子写入索引
+} // 结束索引更新
 
 export async function pruneSnapshots(dir = snapshotDir(), keep = MAX_SNAPSHOTS) { // 修剪旧快照
   const files = await listSnapshotFiles(dir); // 文件列表
@@ -368,28 +421,25 @@ export async function writeSnapshot(snapshot, dir = snapshotDir()) { // 原子�
   const file = `snapshot-${stamp}-${unique}.json`; // 目标文件名：时间戳前缀保证排序仍然按时间倒序
   const temp = path.join(dir, `.${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`); // 临时文件
   try { // 写入临时文件
-    await fs.writeFile(temp, JSON.stringify(snapshot, null, 2), { mode: 0o600 }); // 写入内容
+    await fs.writeFile(temp, JSON.stringify(snapshot), { mode: 0o600 }); // 紧凑写入：内容少一半、读写更快
     await fs.rename(temp, path.join(dir, file)); // 同目录原子替换
   } catch (error) { // 写入失败
     await fs.rm(temp, { force: true }); // 清理临时文件
     throw error; // 继续抛出
   } // 结束异常
   await pruneSnapshots(dir); // 修剪旧文件
+  await updateHistoryIndex(snapshot, dir).catch(async () => { // 索引写入失败时删掉旧索引，读历史会退回整份快照
+    await fs.rm(historyIndexPath(dir), { force: true }).catch(() => undefined); // 清理失败也不影响已落盘的快照
+  }); // 结束索引兜底
   return file; // 返回文件名
 } // 结束写入
 
 export async function readHistory(limit = 20, dir = snapshotDir()) { // 读取历史差异
   const clamped = Math.min(Math.max(Math.trunc(limit) || 20, 1), MAX_SNAPSHOTS); // 限制数量
-  const snapshots = await readSnapshots(dir, clamped); // 最近快照
-  return snapshots.map((snapshot) => ({ // 映射展示字段
-    checkedAt: snapshot.checkedAt, // 检查时间
-    baseline: snapshot.baseline === true, // 是否基线
-    counts: snapshot.counts ?? { added: 0, removed: 0, changed: 0, total: 0 }, // 数量摘要
-    added: snapshot.diff?.added ?? [], // 新增
-    removed: snapshot.diff?.removed ?? [], // 移除
-    changed: snapshot.diff?.changed ?? [], // 变动
-    warnings: snapshot.warnings ?? [], // 警告
-  })); // 结束映射
+  const index = await readHistoryIndex(dir); // 轻量索引：只读小文件，不解析整份模型快照
+  if (index !== null) return index.slice(0, clamped); // 有索引就直接截取最近若干条
+  const snapshots = await readSnapshots(dir, clamped); // 旧目录没有索引：退回读整份快照
+  return snapshots.map(historyEntryOf); // 转成与索引一致的条目
 } // 结束历史读取
 
 export async function readStatus(dir = snapshotDir()) { // 读取最近一次状态
@@ -439,6 +489,7 @@ export const MAX_USAGE_HISTORY = 2000; // 额度读数最多保留的条数，�
 const USAGE_HISTORY_MIN_GAP_MS = 60_000; // 两次读数间隔不足一分钟就不再记录，避免密集刷新把历史撑满
 const APPROVED_ORIGINS_FILE = 'approved-usage-origins.json'; // 用户确认过可以携带已保存 Key 的自定义来源
 const MAX_APPROVED_ORIGINS = 20; // 确认过的来源只留最近这些条，避免文件无限长大
+const HISTORY_INDEX_FILE = 'history.json'; // 轻量差异历史索引，读历史时不必解析整份模型快照
 
 function clampPercent(value) { // 把百分比收敛到 0-100
   const number = numberOrNull(value); // 只接受有限数字

@@ -13,7 +13,7 @@ import {
   parseMoney, parsePricingTables, mergeModelData, diffSnapshots, parseUsagePayload,
   normalizeWebOrigin, usagePageUrl, snapshotDir, appendUsageHistory, writeUsage, readUsage,
   performUsageCheck, performCheck, fetchWithRetry, writeSnapshot, readSnapshots, pruneSnapshots,
-  listSnapshotFiles, UsageInputError, MAX_USAGE_HISTORY, USAGE_URL,
+  listSnapshotFiles, readHistory, UsageInputError, MAX_USAGE_HISTORY, USAGE_URL,
 } from '../monitor.js';
 
 const root = mkdtempSync(join(tmpdir(), 'dsh-pet-monitor-')); // 本次测试的临时根目录
@@ -180,6 +180,34 @@ test('writeSnapshot / readSnapshots / pruneSnapshots：原子写入并按上限�
   assert.equal((await readSnapshots(dir, 1)).length, 1);
   await pruneSnapshots(dir, 1);
   assert.equal((await listSnapshotFiles(dir)).length, 1);
+});
+
+test('readHistory：优先读轻量索引，索引缺失时回退整份快照', async () => {
+  const dir = freshDir();
+  const at = new Date('2026-12-10T06:00:00.000Z'); // 固定检查时间
+  const snapshot = (index) => ({
+    version: 1, // 快照格式版本
+    checkedAt: new Date(at.getTime() + index * 1000).toISOString(), // 递增时间保证顺序
+    baseline: index === 0, // 第一条是基线
+    counts: { added: index, removed: 0, changed: 0, total: 1 }, // 数量摘要
+    diff: { added: [{ id: `m${index}`, name: `M${index}` }], removed: [], changed: [] }, // 差异详情
+    warnings: [], // 无警告
+    models: [], // 模型列表无关紧要
+  });
+  await writeSnapshot(snapshot(0), dir);
+  await writeSnapshot(snapshot(1), dir);
+  const rawHistory = readFileSync(join(dir, 'history.json'), 'utf8');
+  assert.ok(!rawHistory.includes('\n')); // 索引紧凑写入
+  const files = await listSnapshotFiles(dir);
+  assert.ok(!readFileSync(join(dir, files[0]), 'utf8').includes('\n')); // 快照也紧凑写入
+  const history = await readHistory(20, dir);
+  assert.equal(history.length, 2); // 两次检查都在索引里
+  assert.equal(history[0].counts.added, 1); // 最新一条排在最前
+  assert.deepEqual(history[1].added[0], { id: 'm0', name: 'M0' });
+  rmSync(join(dir, 'history.json')); // 模拟旧版本目录没有索引
+  const fallback = await readHistory(20, dir);
+  assert.equal(fallback.length, 2); // 索引缺失时从整份快照回退读出
+  assert.equal(fallback[0].counts.added, 1);
 });
 
 test('performCheck：合并端点与文档，并把快照落盘', async () => {

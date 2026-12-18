@@ -136,3 +136,57 @@ test('collectTokenUsage：按供应商与模型筛选', async () => {
   assert.equal(result.periods.day.models.length, 1);
   assert.equal(result.periods.day.models[0].share, 1);
 });
+
+test('collectUsageRows：并发请求共享一次重放，失败结果不缓存', async () => {
+  const sessions = [
+    { id: 'a', events: [message(0, NOW - HOUR, 10)] },
+    { id: 'b', events: [message(0, NOW - HOUR, 20)] },
+  ];
+  resetTokenUsageCache();
+  let reads = 0; // 统计 readSession 被调用的次数
+  const query = makeQuery(sessions);
+  const counting = { listSessions: query.listSessions, readSession: async (id) => { reads += 1; return query.readSession(id); } };
+  const [first, second] = await Promise.all([
+    collectUsageRows(counting, { now: NOW }),
+    collectUsageRows(counting, { now: NOW }),
+  ]);
+  assert.equal(reads, 2); // 两份会话只读一遍，并发请求共享同一次重放
+  assert.equal(first.rows.length, 2); // 两次拿到的是同一批记录
+  assert.equal(second.rows.length, 2);
+
+  resetTokenUsageCache(); // 清空缓存，单独验证失败结果不会被缓存
+  let failing = true; // 先让其中一个会话读失败
+  const flaky = {
+    listSessions: query.listSessions,
+    readSession: async (id) => {
+      if (failing && id === 'b') throw new Error('unreadable'); // b 暂时读失败
+      return query.readSession(id);
+    },
+  };
+  const partial = await collectUsageRows(flaky, { now: NOW });
+  assert.equal(partial.sessions.failed, 1); // 部分失败照实上报
+  assert.equal(partial.rows.length, 1); // 只拿到可读会话的记录
+  failing = false; // 恢复读取
+  const retried = await collectUsageRows(flaky, { now: NOW });
+  assert.equal(retried.cached, false); // 失败结果没进缓存，必须重新扫描
+  assert.equal(retried.rows.length, 2); // 重扫后补齐两边的记录
+  assert.equal(retried.sessions.failed, 0);
+});
+
+test('collectTokenUsage：缓存键与节奏分析一致（日期补零）', async () => {
+  const sessions = [{ id: 's1', events: [message(0, NOW - HOUR, 5)] }];
+  resetTokenUsageCache();
+  const query = makeQuery(sessions);
+  await collectTokenUsage(query, { now: NOW, timeZone: ZONE });
+  const shared = await collectUsageRows(query, { now: NOW, cacheKey: `${ZONE}|2026-12-10` });
+  assert.equal(shared.cached, true); // 分析面板用同一天键值时能直接复用，不再重读日志
+});
+
+test('collectTokenUsage：指定周期时只算该周期并跳过每日趋势', async () => {
+  const sessions = [{ id: 's1', events: [message(0, NOW - HOUR, 20)] }];
+  resetTokenUsageCache();
+  const result = await collectTokenUsage(makeQuery(sessions), { now: NOW, timeZone: ZONE, period: 'day' });
+  assert.deepEqual(Object.keys(result.periods), ['day']); // 只算本日，周/月不白算
+  assert.deepEqual(result.daily, []); // 气泡用不到每日趋势
+  assert.equal(result.periods.day.totals.total, 20); // 本日合计仍然正确
+});
