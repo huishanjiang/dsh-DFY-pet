@@ -47,6 +47,7 @@ function combineSignals(signals) { // 合并多个 AbortSignal
 export async function fetchWithRetry(url, options = {}, policy = {}) { // 带超时与重试的 fetch
   const timeoutMs = policy.timeoutMs ?? 15000; // 单次超时
   const retries = policy.retries ?? 2; // 可重试次数
+  const readText = policy.readText === true; // 是否在超时范围内把响应体也读成文本
   let lastError; // 最后一次错误
   for (let attempt = 0; attempt <= retries; attempt += 1) { // 逐次尝试
     const controller = new AbortController(); // 超时控制器
@@ -58,7 +59,8 @@ export async function fetchWithRetry(url, options = {}, policy = {}) { // 带超
         lastError = new Error(`HTTP ${response.status}`); // 记录错误
         await response.body?.cancel(); // 释放响应体
       } else { // 非可重试状态
-        return response; // 直接返回响应
+        if (!readText) return response; // 不需要读响应体时原样返回
+        return { response, text: await response.text() }; // 响应体也在定时器有效期内读完，慢响应体同样会触发超时重试
       } // 结束状态判断
     } catch (error) { // 网络或超时错误
       if (options.signal?.aborted === true) throw error; // 调用方已经取消（页面关闭、请求中断）：立即停手，不要再等退避重试
@@ -120,10 +122,10 @@ function normalizeApiModel(item) { // 把 API 条目转成内部模型
 export async function fetchModels(apiKey, signal) { // 读取实时模型列表
   const headers = { 'user-agent': 'deepseek-harness-opencode-go-monitor/1.0', accept: 'application/json' }; // 标识本客户端
   if (typeof apiKey === 'string' && apiKey.length > 0) headers.authorization = `Bearer ${apiKey}`; // 有 Key 时携带
-  const response = await fetchWithRetry(MODELS_URL, { headers, signal }, { timeoutMs: 15000, retries: 2 }); // 请求模型端点
+  const { response, text } = await fetchWithRetry(MODELS_URL, { headers, signal }, { timeoutMs: 15000, retries: 2, readText: true }); // 请求模型端点，响应体同样受超时保护
   if (response.status === 401 || response.status === 403) throw new Error(`认证失败（HTTP ${response.status}），请检查 OpenCode API Key`); // 认证提示
   if (!response.ok) throw new Error(`模型端点返回 HTTP ${response.status}`); // 其他状态错误
-  const payload = await response.json(); // 解析 JSON
+  const payload = JSON.parse(text); // 响应体已在超时内读完，这里同步解析
   const list = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : Array.isArray(payload?.models) ? payload.models : []; // 兼容多种形状
   if (list.length === 0) throw new Error('模型端点没有返回任何模型'); // 空列表视为失败
   return list.map(normalizeApiModel).filter((model) => model.id.length > 0); // 规范化后返回
@@ -218,16 +220,13 @@ export function parsePricingTables(html) { // 解析文档页的配额与 5h 请
 } // 结束文档解析
 
 export async function fetchPricingDocs(signal) { // 抓取并解析定价文档
-  const response = await fetchWithRetry(DOCS_URL, { headers: { 'user-agent': 'deepseek-harness-opencode-go-monitor/1.0', accept: 'text/html' }, signal }, { timeoutMs: 20000, retries: 1 }); // 请求文档
+  const { response, text: html } = await fetchWithRetry(DOCS_URL, { headers: { 'user-agent': 'deepseek-harness-opencode-go-monitor/1.0', accept: 'text/html' }, signal }, { timeoutMs: 20000, retries: 1, readText: true }); // 请求文档，响应体也在超时内读完
   if (!response.ok) throw new Error(`定价文档返回 HTTP ${response.status}`); // 状态错误
-  const html = await response.text(); // 读取 HTML
   return { ...parsePricingTables(html), url: response.url || DOCS_URL }; // 返回解析结果与最终地址
 } // 结束文档抓取
 
 export function mergeModelData(apiModels, docs, previousModels = []) { // 合并 API 与文档数据
   const docPlans = docs?.plans ?? []; // 文档套餐
-  // 始终按三档套餐遍历：文档只解析出一两档时，其余档位也要有键，否则配额对象会缺字段、界面读到 undefined
-  const plansForMerge = DEFAULT_PLANS.map((plan) => docPlans.find((candidate) => candidate.key === plan.key) ?? { ...plan, rows: [], requests: [] }); // 文档失败或缺档时仍保留三档
   const docRows = new Map(); // 归一化名称到文档行
   for (const plan of docPlans) { // 遍历文档套餐
     for (const row of plan.rows) { // 遍历行
@@ -237,6 +236,21 @@ export function mergeModelData(apiModels, docs, previousModels = []) { // 合并
       else if (existing.monthlyLimit === null && row.monthlyLimit !== null) docRows.set(key, row); // 补配额
     } // 结束行遍历
   } // 结束套餐遍历
+  // 始终按三档套餐遍历：文档只解析出一两档时，其余档位也要有键，否则配额对象会缺字段、界面读到 undefined
+  const plansForMerge = DEFAULT_PLANS.map((plan) => { // 每个套餐预先建好名称索引，避免逐模型重复归一化
+    const source = docPlans.find((candidate) => candidate.key === plan.key) ?? { ...plan, rows: [], requests: [] }; // 文档失败或缺档时仍保留该档
+    const rowsByName = new Map(); // 归一化名称到配额行
+    for (const row of source.rows ?? []) { // 逐行登记配额
+      const key = normalizeModelName(row.name); // 归一化名称只算一次
+      if (!rowsByName.has(key)) rowsByName.set(key, row); // 同名多行时保持原先的首次命中语义
+    } // 结束配额行登记
+    const requestsByName = new Map(); // 归一化名称到 5h 请求行
+    for (const request of source.requests ?? []) { // 逐行登记请求估算
+      const key = normalizeModelName(request.name); // 归一化名称只算一次
+      if (!requestsByName.has(key)) requestsByName.set(key, request); // 同名多行时保持原先的首次命中语义
+    } // 结束请求行登记
+    return { key: plan.key, label: plan.label, rowsByName, requestsByName }; // 返回带索引的套餐数据
+  }); // 结束套餐预归一化
   const previousById = new Map(previousModels.map((model) => [model.id, model])); // 上次快照
   return apiModels.map((model) => { // 逐模型合并
     const normalizedName = normalizeModelName(model.name); // 名称键
@@ -248,15 +262,15 @@ export function mergeModelData(apiModels, docs, previousModels = []) { // 合并
     let matchedDocs = false; // 是否命中文档
     let matchedApiQuota = false; // 是否命中 API 自带额度
     let matchedRequests = false; // 是否命中请求表
+    const targetName = normalizeModelName(row?.name ?? model.name); // 文档中的目标名称，只算一次
     for (const plan of plansForMerge) { // 每个套餐
-      const targetName = normalizeModelName(row?.name ?? model.name); // 文档中的目标名称
-      const planRow = plan.rows.find((candidate) => normalizeModelName(candidate.name) === targetName); // 套餐内匹配
+      const planRow = plan.rowsByName.get(targetName); // 套餐内按预建索引直接匹配
       if (planRow?.monthlyLimit !== undefined) matchedDocs = true; // 命中文档
       const apiQuota = model.apiQuota?.[plan.key]; // 本套餐下 API 给出的额度
       if (typeof apiQuota === 'number') matchedApiQuota = true; // 记录命中
       // API 额度优先：文档页已不再提供月度额度表，端点 go.monthly_usage 才是 Go 订阅的真实口径
       quotas[plan.key] = (typeof apiQuota === 'number' ? apiQuota : null) ?? planRow?.monthlyLimit ?? previous?.quotas?.[plan.key] ?? null; // API 优先，其次文档，最后上次
-      const requestRow = (plan.requests ?? []).find((candidate) => { const key = normalizeModelName(candidate.name); return key === normalizedName || key === normalizedId; }); // 套餐内请求匹配
+      const requestRow = plan.requestsByName.get(normalizedName) ?? plan.requestsByName.get(normalizedId); // 套餐内请求按预建索引匹配
       if (requestRow?.fiveHour !== undefined && requestRow.fiveHour !== null) matchedRequests = true; // 命中请求表
       requests5h[plan.key] = requestRow?.fiveHour ?? previous?.requests5h?.[plan.key] ?? null; // 请求优先，其次上次
     } // 结束套餐循环
@@ -376,18 +390,19 @@ async function readHistoryIndex(dir) { // 读取轻量历史索引
   try { // 文件缺失或损坏都当作没有索引
     const parsed = JSON.parse(await fs.readFile(historyIndexPath(dir), 'utf8')); // 读出 JSON
     if (!Array.isArray(parsed?.entries)) return null; // 结构不符当作没有索引
-    return parsed.entries.filter((entry) => entry !== null && typeof entry === 'object'); // 过滤脏条目
+    const files = Array.isArray(parsed.files) && parsed.files.every((name) => typeof name === 'string') ? parsed.files : null; // 旧版索引没有文件名列表，读取时触发重建
+    return { entries: parsed.entries, files }; // 返回条目与它们对应的快照文件名
   } catch (error) { // 读取失败
     return null; // 让调用方决定回退还是重建
   } // 结束容错
 } // 结束读取索引
 
-async function writeHistoryIndex(entries, dir) { // 原子写入历史索引
+async function writeHistoryIndex(entries, dir, files) { // 原子写入历史索引
   await fs.mkdir(dir, { recursive: true, mode: 0o700 }); // 保证目录存在且仅本人可读
   const target = historyIndexPath(dir); // 目标文件
   const temp = path.join(dir, `.${HISTORY_INDEX_FILE}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`); // 临时文件
   try { // 写入过程
-    await fs.writeFile(temp, JSON.stringify({ entries: entries.slice(0, MAX_SNAPSHOTS) }), { mode: 0o600 }); // 紧凑写入并限制条数
+    await fs.writeFile(temp, JSON.stringify({ entries: entries.slice(0, MAX_SNAPSHOTS), files: files.slice(0, MAX_SNAPSHOTS) }), { mode: 0o600 }); // 紧凑写入条目与对应的文件名清单
     await fs.rename(temp, target); // 同目录原子替换
   } catch (error) { // 写入失败
     await fs.rm(temp, { force: true }); // 清理临时文件
@@ -395,16 +410,23 @@ async function writeHistoryIndex(entries, dir) { // 原子写入历史索引
   } // 结束异常
 } // 结束索引写入
 
-async function updateHistoryIndex(snapshot, dir) { // 把本次检查写进轻量历史索引
+async function updateHistoryIndex(snapshot, dir, writtenFile) { // 把本次检查写进轻量历史索引
   const existing = await readHistoryIndex(dir); // 先读旧索引
-  let entries; // 新的历史条目
-  if (existing !== null) { // 已有索引只需把本次放在最前面
-    entries = [historyEntryOf(snapshot), ...existing].slice(0, MAX_SNAPSHOTS); // 最新的排前面并限长
-  } else { // 首次启用或索引缺失
-    const snapshots = await readSnapshots(dir, MAX_SNAPSHOTS); // 从现有快照重建，保证旧历史不丢
-    entries = snapshots.map(historyEntryOf).slice(0, MAX_SNAPSHOTS); // 转成精简条目
-  } // 结束分支
-  await writeHistoryIndex(entries, dir); // 原子写入索引
+  const files = (await listSnapshotFiles(dir)).slice(0, MAX_SNAPSHOTS); // 当前磁盘上的快照文件，按读取顺序截到索引上限
+  const remaining = files.filter((name) => name !== writtenFile); // 去掉刚写的新文件后应全部能在旧索引里找到
+  const reusable = existing !== null && Array.isArray(existing.files) // 旧索引完整且带文件名清单才能复用
+    && remaining.length <= existing.files.length // 旧索引不能比磁盘上的旧文件还少
+    && remaining.every((name, index) => existing.files[index] === name); // 只允许修剪掉最旧的尾部，中间缺一份就重建
+  let entries; // 新的历史条目，与 files 一一对应
+  if (reusable) { // 旧索引与上一轮快照完全对得上
+    const previous = new Map(existing.files.map((name, index) => [name, existing.entries[index] ?? null])); // 文件名到旧条目
+    entries = files.map((name) => (name === writtenFile ? historyEntryOf(snapshot) : (previous.get(name) ?? null))); // 保留旧条目并插入本次新条目
+  } else { // 首次启用、索引缺失，或上次写入中断导致错位
+    const snapshots = await readSnapshots(dir, MAX_SNAPSHOTS); // 从现有快照重建，保证中间漏掉的条目也补回来
+    const byFile = new Map(snapshots.map((item) => [item.file, item])); // 文件名到快照内容
+    entries = files.map((name) => { const item = byFile.get(name); return item ? historyEntryOf(item) : null; }); // 损坏文件留空占位保持对齐
+  } // 结束重建分支
+  await writeHistoryIndex(entries, dir, files); // 原子写入索引与文件名清单
 } // 结束索引更新
 
 export async function pruneSnapshots(dir = snapshotDir(), keep = MAX_SNAPSHOTS) { // 修剪旧快照
@@ -428,7 +450,7 @@ export async function writeSnapshot(snapshot, dir = snapshotDir()) { // 原子�
     throw error; // 继续抛出
   } // 结束异常
   await pruneSnapshots(dir); // 修剪旧文件
-  await updateHistoryIndex(snapshot, dir).catch(async () => { // 索引写入失败时删掉旧索引，读历史会退回整份快照
+  await updateHistoryIndex(snapshot, dir, file).catch(async () => { // 索引写入失败时删掉旧索引，读历史会退回整份快照
     await fs.rm(historyIndexPath(dir), { force: true }).catch(() => undefined); // 清理失败也不影响已落盘的快照
   }); // 结束索引兜底
   return file; // 返回文件名
@@ -436,10 +458,17 @@ export async function writeSnapshot(snapshot, dir = snapshotDir()) { // 原子�
 
 export async function readHistory(limit = 20, dir = snapshotDir()) { // 读取历史差异
   const clamped = Math.min(Math.max(Math.trunc(limit) || 20, 1), MAX_SNAPSHOTS); // 限制数量
+  const observed = (await listSnapshotFiles(dir)).slice(0, MAX_SNAPSHOTS); // 当前磁盘上的快照清单，截到索引上限
   const index = await readHistoryIndex(dir); // 轻量索引：只读小文件，不解析整份模型快照
-  if (index !== null) return index.slice(0, clamped); // 有索引就直接截取最近若干条
-  const snapshots = await readSnapshots(dir, clamped); // 旧目录没有索引：退回读整份快照
-  return snapshots.map(historyEntryOf); // 转成与索引一致的条目
+  const consistent = index !== null && Array.isArray(index.files) // 索引存在且带文件名清单
+    && index.files.length === observed.length // 文件数量一致
+    && index.files.every((name, position) => name === observed[position]); // 文件名逐项一致，崩溃漏写或旧索引都会走重建
+  if (consistent) return index.entries.filter((entry) => entry !== null && typeof entry === 'object').slice(0, clamped); // 索引可信时直接截取有效条目
+  const snapshots = await readSnapshots(dir, MAX_SNAPSHOTS); // 索引缺失、旧版或与磁盘不一致：从快照重建完整历史
+  const byFile = new Map(snapshots.map((item) => [item.file, item])); // 文件名到快照内容
+  const entries = observed.map((name) => { const item = byFile.get(name); return item ? historyEntryOf(item) : null; }); // 与磁盘清单对齐，损坏文件留空占位
+  if (observed.length > 0 || index !== null) await writeHistoryIndex(entries, dir, observed).catch(() => undefined); // 顺手修复索引，失败也不影响本次返回
+  return entries.filter((entry) => entry !== null).slice(0, clamped); // 返回有效条目
 } // 结束历史读取
 
 export async function readStatus(dir = snapshotDir()) { // 读取最近一次状态
@@ -455,12 +484,18 @@ export async function performCheck(options = {}) { // 执行一次检查
   const previousSnapshots = await readSnapshots(dir, 1); // 最近一次快照
   const previous = previousSnapshots[0] ?? null; // 上次快照
   const warnings = []; // 警告
-  const apiModels = await fetchModels(options.apiKey ?? '', options.signal); // 拉取实时模型
+  const docsPromise = fetchPricingDocs(options.signal).then( // 先并行启动文档抓取，把成功与失败都包装成不会抛出的结果
+    (value) => ({ ok: true, value }), // 文档成功
+    (error) => ({ ok: false, error }), // 文档失败，稍后按原逻辑记成警告
+  ); // 结束文档抓取包装
+  const apiModels = await fetchModels(options.apiKey ?? '', options.signal); // 拉取实时模型；失败仍按原逻辑整体报错
+  const docsOutcome = await docsPromise; // 等并行抓取文档的结果
   let docs = null; // 文档结果
-  try { // 文档失败不阻断
-    docs = await fetchPricingDocs(options.signal); // 抓取文档
+  if (docsOutcome.ok) { // 文档抓取成功
+    docs = docsOutcome.value; // 保存文档结果
     warnings.push(...(docs.warnings ?? [])); // 收集文档提示
-  } catch (error) { // 文档抓取失败
+  } else { // 文档抓取失败
+    const error = docsOutcome.error; // 取出失败原因
     warnings.push(`定价文档抓取失败，配额与 5h 请求沿用上次快照：${error instanceof Error ? error.message : String(error)}`); // 记录提示
   } // 结束文档容错
   const merged = mergeModelData(apiModels, docs, previous?.models ?? []); // 合并数据
@@ -518,7 +553,7 @@ export async function fetchUsage(apiKey, signal, options = {}) { // 读取 OpenC
   const url = options.url ?? USAGE_URL; // 允许测试传入替身地址
   const headers = { 'user-agent': 'deepseek-harness-opencode-go-monitor/1.0', accept: 'application/json', authorization: `Bearer ${key}` }; // 与桌面版相同的鉴权头
   if (options.orgId) headers['x-opencode-org-id'] = options.orgId; // 团队工作区需要带上组织 id 才能看到本成员额度
-  const response = await fetchWithRetry(url, { headers, signal }, { timeoutMs: USAGE_TIMEOUT_MS, retries: 1 }); // 超时与一次重试
+  const { response, text } = await fetchWithRetry(url, { headers, signal }, { timeoutMs: USAGE_TIMEOUT_MS, retries: 1, readText: true }); // 超时与一次重试，响应体也在超时内读完
   if (response.status === 401 || response.status === 403) { // 权限问题
     await response.body?.cancel(); // 释放响应体
     throw new Error(`用量查询认证失败（HTTP ${response.status}）：这个 Key 可能不是 Console 的 oc_sk_ 密钥，或当前 IP 被限制`); // 指向真正的失败原因
@@ -527,7 +562,8 @@ export async function fetchUsage(apiKey, signal, options = {}) { // 读取 OpenC
     await response.body?.cancel(); // 释放响应体
     throw new Error(`用量接口返回 HTTP ${response.status}`); // 保留状态便于排查
   } // 结束状态判断
-  const payload = await response.json().catch(() => null); // 解析 JSON，坏体按空处理
+  let payload = null; // 解析后的 JSON，坏体按空处理
+  try { payload = JSON.parse(text); } catch (error) { payload = null; } // 响应体已读完，这里同步解析，坏体不抛错
   if (payload === null) throw new Error('用量接口返回了无法解析的内容'); // 明确失败而不是显示空白
   const parsed = parseUsagePayload(payload); // 规范化结构
   if (USAGE_WINDOWS.every((window) => parsed.windows[window.key] === null)) throw new Error('用量接口没有返回任何额度窗口'); // 结构变化时提示

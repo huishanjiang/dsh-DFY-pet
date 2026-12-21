@@ -4,7 +4,7 @@
  * 这里只碰纯函数与临时目录，网络一律用 stub 替换 globalThis.fetch，
  * 保证测试离线、可重复，也不会写到真实的 ~/.dsh。
  */
-import { mkdtempSync, rmSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'; // 历史索引注入测试需要直接写文件
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -145,6 +145,24 @@ test('fetchWithRetry：调用方取消后不再重试，普通失败仍重试', 
   assert.equal(calls, 2); // 一次首试加一次重试
 });
 
+test('fetchWithRetry：响应体读取也受超时约束并可重试', async () => {
+  let calls = 0; // 实际发起的请求次数
+  globalThis.fetch = async (url, options) => {
+    calls += 1; // 记录本次尝试
+    return { // 模拟响应头立即返回、响应体一直卡住的响应
+      status: 200, // 非可重试状态
+      ok: true, // 头部状态正常
+      body: null, // 没有可主动取消的原始流
+      text: () => new Promise((resolve, reject) => { // 响应体要等取消信号才结束
+        if (options.signal.aborted) { reject(new Error('body aborted')); return; } // 已取消就不再挂监听
+        options.signal.addEventListener('abort', () => reject(new Error('body aborted')), { once: true }); // 到点由超时控制器中止响应体
+      }),
+    };
+  };
+  await assert.rejects(fetchWithRetry('https://example.com', {}, { retries: 1, timeoutMs: 15, readText: true }), /body aborted/); // 响应体卡住必须超时失败
+  assert.equal(calls, 2, '响应头成功但响应体超时也应触发重试'); // 首试加一次重试都发生了
+});
+
 test('performUsageCheck：未确认的自定义来源不能使用已保存的 Key', async () => {
   const dir = freshDir();
   const custom = 'https://relay.example.com/usage';
@@ -208,6 +226,54 @@ test('readHistory：优先读轻量索引，索引缺失时回退整份快照', 
   const fallback = await readHistory(20, dir);
   assert.equal(fallback.length, 2); // 索引缺失时从整份快照回退读出
   assert.equal(fallback[0].counts.added, 1);
+});
+
+test('readHistory：索引漏掉快照时自动重建，后续写入也补齐漏项', async () => {
+  const dir = freshDir(); // 独立目录，避免影响其他用例
+  const at = new Date('2026-12-10T06:00:00.000Z'); // 固定检查时间
+  const snapshot = (index) => ({ // 造一份只保留差异摘要的快照
+    version: 1, // 快照格式版本
+    checkedAt: new Date(at.getTime() + index * 1000).toISOString(), // 递增时间保证顺序
+    baseline: index === 0, // 第一条是基线
+    counts: { added: index, removed: 0, changed: 0, total: 1 }, // 数量摘要
+    diff: { added: [], removed: [], changed: [] }, // 差异详情
+    warnings: [], // 无警告
+    models: [], // 模型列表无关紧要
+  });
+  await writeSnapshot(snapshot(0), dir); // 写出第一份快照与索引
+  const staleIndex = readFileSync(join(dir, 'history.json'), 'utf8'); // 记住只包含第一份快照的旧索引
+  await writeSnapshot(snapshot(1), dir); // 写出第二份快照并更新索引
+  writeFileSync(join(dir, 'history.json'), staleIndex); // 模拟写完快照后、更新索引前进程退出
+  const healed = await readHistory(20, dir); // 读取历史时应发现索引与磁盘不一致并重建
+  assert.equal(healed.length, 2, '漏掉的快照应从磁盘补回'); // 两份都应返回
+  assert.equal(healed[0].counts.added, 1); // 最新一条排在最前
+  writeFileSync(join(dir, 'history.json'), staleIndex); // 再次模拟崩溃后的旧索引
+  await writeSnapshot(snapshot(2), dir); // 不先读历史，直接写第三份快照
+  const afterWrite = await readHistory(20, dir); // 下一次读取应包含 0/1/2 三份
+  assert.deepEqual(afterWrite.map((item) => item.counts.added), [2, 1, 0], '增量写入也要检测中间缺失并重建'); // 中间漏掉的第二份不能被跳过
+});
+
+test('performCheck：模型与文档并行抓取', async () => {
+  const dir = freshDir(); // 独立目录存放快照
+  let releaseModels; // 放行模型请求的回调
+  const modelsGate = new Promise((resolve) => { releaseModels = resolve; }); // 模型请求等文档请求先启动
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('models')) { // 模型端点
+      await modelsGate; // 串行实现下文档请求永远不启动，这里会一直等
+      return okResponse([{ id: 'deepseek-v4', name: 'DeepSeek V4' }]); // 返回一个可用模型
+    } // 结束模型分支
+    releaseModels(); // 文档请求已启动，放行模型请求
+    return new Response('<html><body></body></html>', { status: 200 }); // 返回可解析的空文档
+  };
+  let timer = null; // 防止实现退化为串行时测试永久挂起
+  const timeout = new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('模型与文档仍串行执行')), 500); }); // 超时即失败
+  try { // 确保超时定时器一定会被清掉
+    const result = await Promise.race([performCheck({ apiKey: 'sk-test', dir }), timeout]); // 两边并行时会在超时前完成
+    assert.equal(result.ok, true); // 检查正常完成
+    assert.equal(result.models[0].id, 'deepseek-v4'); // 模型数据照常合并
+  } finally { // 结束竞速清理
+    clearTimeout(timer); // 清掉超时定时器
+  } // 结束清理
 });
 
 test('performCheck：合并端点与文档，并把快照落盘', async () => {

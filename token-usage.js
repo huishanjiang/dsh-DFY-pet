@@ -409,18 +409,17 @@ async function scanUsageRows(sessionQuery, options) { // 执行一次完整重�
       skipped += 1; // 计入跳过
       continue; // 继续下一个
     } // 结束 id 检查
+    const seen = activity !== null ? activity.get(id) : undefined; // Host 记下的最后事件时间
+    if (typeof seen === 'number' && seen < scanSince) { // 活动表明确说窗口内没有新事件，重放也只会得到旧记录
+      skipped += 1; // 计入跳过
+      continue; // 直接跳过整份日志
+    } // 结束活动时间判断
+    const recentlyActive = typeof seen === 'number' && seen >= scanSince; // 窗口内确实有过新事件
     const createdAt = typeof header.createdAt === 'number' ? header.createdAt : 0; // 创建时间
-    if (createdAt > 0 && createdAt < oldestAllowed) { // 太老的会话不读
+    if (!recentlyActive && createdAt > 0 && createdAt < oldestAllowed) { // 只有确认最近没活跃才按创建时间跳过，旧会话被重新启用后仍要统计
       skipped += 1; // 计入跳过
       continue; // 继续下一个
     } // 结束时效检查
-    if (activity !== null) { // Host 已经记下这个会话的最后活动时间
-      const seen = activity.get(id); // 上次事件时间
-      if (typeof seen === 'number' && seen < scanSince) { // 之后没有新事件，重放也只会得到窗口外的记录
-        skipped += 1; // 计入跳过
-        continue; // 直接跳过整份日志
-      } // 结束活动时间判断
-    } // 结束活动表判断
     candidates.push({ order: candidates.length, id, header }); // 记下原始顺序，输出保持稳定
   } // 结束会话筛选
   let cursor = 0; // 下一个待读会话下标，单线程下协程抢占也安全

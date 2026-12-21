@@ -23,7 +23,7 @@ function message(seq, time, total, provider = 'deepseek-account', model = 'deeps
 /** 造一个只认内存日志的会话查询桩。 */
 function makeQuery(sessions) {
   return {
-    listSessions: async () => sessions.map((session) => ({ header: { id: session.id, createdAt: session.events[0]?.time ?? NOW, ...(session.parent ? { parentSession: session.parent } : {}) } })),
+    listSessions: async () => sessions.map((session) => ({ header: { id: session.id, createdAt: session.createdAt ?? session.events[0]?.time ?? NOW, ...(session.parent ? { parentSession: session.parent } : {}) } })), // 允许用例覆盖创建时间
     readSession: async (id) => {
       const session = sessions.find((item) => item.id === id);
       if (session.readError === true) throw new Error('unreadable');
@@ -97,6 +97,17 @@ test('collectUsageRows：活动时间表让冷会话不再重放，结果保持�
   assert.equal(second.sessions.scanned, 2);
   assert.equal(second.sessions.skipped, 1); // 冷会话直接跳过
   assert.equal(second.rows.reduce((sum, row) => sum + row.total, 0), 250);
+});
+
+test('collectUsageRows：创建很早但最近重新活跃的会话仍会统计', async () => {
+  const sessions = [
+    { id: 'resumed', createdAt: NOW - 200 * DAY, events: [message(0, NOW - HOUR, 10), message(1, NOW - 3 * DAY, 20)] }, // 旧会话，但窗口内有新用量
+  ];
+  const activity = new Map([['resumed', NOW - 10 * 60_000]]); // Host 记下的最近事件时间在窗口内
+  resetTokenUsageCache(); // 清空模块级缓存，避免串用其他用例的结果
+  const scan = await collectUsageRows(makeQuery(sessions), { now: NOW, force: true, lastActivity: activity }); // 按活动时间表筛选
+  assert.equal(scan.sessions.scanned, 1); // 不应因为创建时间太早被跳过
+  assert.equal(scan.rows.reduce((sum, row) => sum + row.total, 0), 30); // 窗口内两天的用量都要计入
 });
 
 test('collectTokenUsage：三个周期的合计与序列长度', async () => {

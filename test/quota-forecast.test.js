@@ -18,9 +18,9 @@ after(() => rmSync(root, { recursive: true, force: true }));
 afterEach(() => resetTokenUsageCache()); // 每个用例前都从干净缓存开始
 const freshDir = () => mkdtempSync(join(root, 'case-'));
 
-/** 造一条带用量的助手事件。 */
-function message(seq, time, total, model = 'deepseek-v4') {
-  return { type: 'assistant/message', seq, time, data: { usage: { totalTokens: total }, message: { source: { provider: 'opencode-go', model } } } };
+/** 造一条带用量的助手事件；供应商可覆盖，便于测试线路选择。 */
+function message(seq, time, total, model = 'deepseek-v4', provider = 'opencode-go') {
+  return { type: 'assistant/message', seq, time, data: { usage: { totalTokens: total }, message: { source: { provider, model } } } };
 }
 
 /** 造一个只认内存日志的会话查询桩。 */
@@ -43,15 +43,25 @@ test('formatClock：非法时区退回 UTC 文本', () => {
   assert.equal(formatClock(NOW, 'Not/AZone'), '2026-12-10 06:00');
 });
 
-test('classifyModels：供应商名或目录命中都算 opencode 线路', () => {
-  const catalog = [{ id: 'deepseek-v4', name: 'DeepSeek V4' }];
+test('classifyModels：只按供应商识别 opencode 线路，同名模型不冒充', () => {
   const list = [
     { provider: 'opencode-go', model: 'glm' },
     { provider: 'deepseek-account', model: 'deepseek-v4' },
     { provider: 'other', model: 'claude' },
   ];
-  const classified = classifyModels(list, catalog);
-  assert.deepEqual(classified.map((item) => item.opencode), [true, true, false]);
+  const classified = classifyModels(list);
+  assert.deepEqual(classified.map((item) => item.opencode), [true, false, false]); // 非 OpenCode 供应商即使模型同名也不算
+});
+
+test('analyzeQuota：未指定供应商时优先选择 OpenCode 线路，而不是用量最大的其他线路', async () => {
+  const dir = freshDir();
+  const sessions = [{ id: 's1', events: [
+    message(0, NOW - HOUR, 9000, 'deepseek-v4', 'deepseek-account'), // 其他线路的用量大得多
+    message(1, NOW - HOUR, 100, 'glm-5', 'opencode-go'), // OpenCode 线路只占很小一部分
+  ] }];
+  const result = await analyzeQuota(makeQuery(sessions), { now: NOW, dir, timeZone: 'Asia/Shanghai' });
+  assert.equal(result.vendor, 'opencode-go'); // 默认应选 OpenCode 线路
+  assert.equal(result.models[0].opencode, true); // 该线路下的模型都按 OpenCode 口径标记
 });
 
 test('currentSpeed：读数之后的用量优先，没有时退回最近一次差值', () => {

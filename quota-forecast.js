@@ -108,31 +108,23 @@ function planQuota(models) { // 取默认套餐的额度
 } // 结束额度读取
 
 /**
- * 把显示名或 id 归一成同一个匹配键。
- * @param {string} value - 显示名或 id。
- * @returns {string} - 小写、只保留字母数字的键。
+ * 判断供应商是否走 OpenCode 线路；本地 token 只有挂在这条线路上才可能影响 OpenCode 额度。
+ * @param {string} provider - 供应商标识。
+ * @returns {boolean} - 是否属于 OpenCode 线路。
  */
-function modelKey(value) { // 模型名归一
-  return String(value ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ''); // 只保留字母数字
-} // 结束归一
+function isOpencodeProvider(provider) { // 只按供应商标识判断线路
+  return String(provider ?? '').toLowerCase().includes('opencode'); // 与原先把供应商名作为线路信号的规则一致
+} // 结束线路判断
 
 /**
  * 标出每个模型是否属于 opencode 这条线路。
+ * 同名模型出现在其他供应商时不计入 OpenCode 线路，否则推算口径会混入别的账单。
  * @param {Array<object>} list - 供应商下的模型汇总。
- * @param {Array} models - 最近快照里的模型。
  * @returns {Array<object>} - 追加了 opencode 标记的模型汇总。
  */
-export function classifyModels(list, models) { // 判定模型归属
-  const catalog = new Set(); // 快照模型的键集合
-  for (const model of models) { // 逐个登记
-    if (typeof model?.id === 'string') catalog.add(modelKey(model.id)); // id 键
-    if (typeof model?.name === 'string') catalog.add(modelKey(model.name)); // 显示名键
-  } // 结束登记
+export function classifyModels(list) { // 判定模型归属
   return list.map((item) => { // 逐项追加归属
-    const provider = String(item.provider ?? '').toLowerCase(); // 供应商标识小写
-    const providerIsOpencode = provider.includes('opencode'); // 供应商名里带 opencode 也算这条线路
-    const inCatalog = catalog.has(modelKey(item.model)); // 该模型出现在 OpenCode Go 目录里
-    return { ...item, opencode: providerIsOpencode || inCatalog }; // 两者之一成立即归为 opencode
+    return { ...item, opencode: isOpencodeProvider(item.provider) }; // 只按供应商判定，模型名命中文档目录不算数
   }); // 结束追加
 } // 结束归属判定
 
@@ -338,7 +330,8 @@ export async function analyzeQuota(sessionQuery, options = {}) { // 分析入口
     vendors.set(row.vendor, bucket); // 写回
   } // 结束累计
   const vendorList = [...vendors.values()].sort((a, b) => b.total - a.total); // 按用量降序
-  const activeVendor = vendor.length > 0 && vendors.has(vendor) ? vendor : vendorList[0]?.id ?? ''; // 没指定或不存在时退回用量最大的供应商
+  const fallbackVendor = vendorList.find((item) => isOpencodeProvider(item.id))?.id ?? vendorList[0]?.id ?? ''; // 未指定时优先 OpenCode 线路，避免拿别的供应商的 token 校准 OpenCode 额度
+  const activeVendor = vendor.length > 0 && vendors.has(vendor) ? vendor : fallbackVendor; // 没指定或不存在时退回优先线路
   const modelTotals = new Map(); // 选中供应商下的模型汇总
   for (const row of rows) { // 只统计选中供应商
     if (row.vendor !== activeVendor) continue; // 跳过其他供应商
@@ -347,7 +340,7 @@ export async function analyzeQuota(sessionQuery, options = {}) { // 分析入口
     bucket.calls += 1; // 累加调用
     modelTotals.set(row.model, bucket); // 写回
   } // 结束汇总
-  const modelList = classifyModels([...modelTotals.values()].sort((a, b) => b.total - a.total).map((item) => ({ provider: activeVendor, ...item })), models); // 标出哪些模型属于 opencode 线路
+  const modelList = classifyModels([...modelTotals.values()].sort((a, b) => b.total - a.total).map((item) => ({ provider: activeVendor, ...item }))); // 标出哪些模型属于 opencode 线路
   const activeModel = modelList.some((item) => item.model === model) ? model : ''; // 校验模型筛选是否有效
   let filterNote = ''; // 口径说明键
   let activityWindowMs = 2 * HOUR_MS; // 近窗默认两小时

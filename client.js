@@ -1109,6 +1109,14 @@ window.__ModuleLoader__.load({
       return controllerRef.current.signal; // 返回取消信号，调用方用它判断是否已卸载
     } // 结束请求作用域
 
+    function useStableCallback(fn) { // 返回跨渲染保持同一引用的回调，内部始终调用最新闭包
+      const latest = React.useRef(fn); // 每次渲染都同步到最新实现
+      latest.current = fn; // 直接赋值，避免异步回调拿到旧状态
+      const stable = React.useRef(null); // 只创建一次的包装函数
+      if (stable.current === null) stable.current = (...args) => latest.current(...args); // 首次渲染生成稳定引用
+      return stable.current; // 后续渲染返回同一个函数
+    } // 结束稳定回调
+
     function readStored(key) { // 读取本地存储；Storage 不可用时退回空串
       try { // 某些环境会禁用 localStorage
         return window.localStorage.getItem(key) ?? ''; // 没有值时按空串处理
@@ -1978,8 +1986,16 @@ window.__ModuleLoader__.load({
           ); // 结束遮罩
         } // 结束分析面板
 
+        // 弹窗包一层 memo：桌宠因换帧重渲染时，属性未变的弹窗直接跳过
+        const memoView = (component) => (typeof React.memo === 'function' ? React.memo(component) : component); // 宿主没有 memo 时退回原组件
+        const RelayDialogView = memoView(RelayDialog); // 中转站配置弹窗
+        const OpenCodeMonitorView = memoView(OpenCodeMonitor); // 监控弹窗
+        const OpenCodeUsageView = memoView(OpenCodeUsage); // 剩余用量弹窗
+        const TokenUsageView = memoView(TokenUsage); // Token 用量弹窗
+        const QuotaAnalysisView = memoView(QuotaAnalysis); // 额度节奏分析弹窗
+
         function Pet(props) {
-          const [, setLocaleRevision] = React.useState(0);
+          const [localeRevision, setLocaleRevision] = React.useState(0); // 语言版本号：变化时让弹窗重新渲染取新文案
           const [position, setPosition] = React.useState(loadPosition);
           const [poke, setPoke] = React.useState(0);
           const [bubble, setBubble] = React.useState(null);
@@ -2124,7 +2140,7 @@ window.__ModuleLoader__.load({
           const showBubble = (key, duration) => showBubbleValue({ key }, duration); // 本地化文案气泡
           const showBubbleText = (text, duration) => showBubbleValue({ text }, duration); // 动态文本气泡
 
-          const clearUnseen = () => { setUnseen(false); try { window.localStorage.removeItem(OPENCODE_UNSEEN_KEY); } catch (error) { /* 忽略存储失败 */ } }; // 清除未查看标记
+          const clearUnseen = useStableCallback(() => { setUnseen(false); try { window.localStorage.removeItem(OPENCODE_UNSEEN_KEY); } catch (error) { /* 忽略存储失败 */ } }); // 稳定清除未查看标记
           const notifyOpenCode = (payload) => { // 根据检查结果通知用户
             const counts = payload.counts ?? { added: 0, removed: 0, changed: 0, total: 0 }; // 数量摘要
             const changed = counts.added + counts.removed + counts.changed; // 变动总数
@@ -2175,19 +2191,19 @@ window.__ModuleLoader__.load({
             return ''; // 都没命中就是空闲
           }; // 结束活动检测
 
-          const runOpenCodeCheck = async (apiKey, silent = false, signal) => { // 调用 Host 检查路由
+          const runOpenCodeCheck = useStableCallback(async (apiKey, silent = false, signal) => { // 调用 Host 检查路由，稳定引用避免弹窗重渲染
             const trimmed = typeof apiKey === 'string' ? apiKey.trim() : ''; // 统一 Key 输入
             const response = await fetch(hostRoute(`${OPENCODE_ROUTE}/check`), { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(trimmed.length > 0 ? { apiKey: trimmed } : {}), signal: requestSignal(signal, CHECK_TIMEOUT_MS) }); // 发起检查，带超时与调用方取消
             const payload = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` })); // 解析响应
             if (!response.ok || !payload.ok) throw new Error(payload.error || `HTTP ${response.status}（请求地址 ${response.url || hostRoute(`${OPENCODE_ROUTE}/check`)}）`); // 检查状态并带上实际地址便于排查
             if (!silent) notifyOpenCode(payload); // 后台检查才弹气泡
             return payload; // 返回结果给面板
-          }; // 结束检查调用
+          }); // 结束检查调用
           const runCheckRef = React.useRef(runOpenCodeCheck); // 自动检查使用最新函数
           runCheckRef.current = runOpenCodeCheck; // 每次渲染更新引用
 
           const analysisRef = React.useRef(null); // 节奏分析面板的句柄，供应商配置对话框靠它触发「刷新分析」之后再重算
-          const runOpenCodeUsage = async (options = {}) => { // 调用 Host 额度路由
+          const runOpenCodeUsage = useStableCallback(async (options = {}) => { // 调用 Host 额度路由，稳定引用避免弹窗重渲染
             const body = {}; // 只带非空字段，避免覆盖已保存的 Key 与来源
             if (typeof options.apiKey === 'string' && options.apiKey.trim().length > 0) body.apiKey = options.apiKey.trim(); // 本次输入的 Key
             const usageUrl = typeof options.usageUrl === 'string' ? options.usageUrl.trim() : readStored(OPENCODE_USAGE_URL_KEY).trim(); // 未显式传入时沿用面板保存的自定义来源
@@ -2200,7 +2216,7 @@ window.__ModuleLoader__.load({
             const payload = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` })); // 解析响应
             if (!response.ok || !payload.ok) throw new Error(payload.error || `HTTP ${response.status}（请求地址 ${response.url || hostRoute(`${OPENCODE_ROUTE}/usage`)}）`); // 检查状态并带上实际地址便于排查
             return payload; // 返回给面板
-          }; // 结束额度调用
+          }); // 结束额度调用
 
           // 展开二级菜单：它浮在一级菜单右侧（右侧放不下时翻到左侧），不再把父菜单拉长
           const toggleMonitorMenu = () => {
@@ -2230,10 +2246,20 @@ window.__ModuleLoader__.load({
             setMonitorMenuOpen(false); // 收起子菜单
             setAnalysisOpen(true); // 打开面板
           }; // 结束打开分析
-          const onAutoHours = (value) => { // 保存自动检查频率
+          const onAutoHours = useStableCallback((value) => { // 保存自动检查频率，稳定引用供监控弹窗复用
             setAutoHours(value); // 更新状态
             try { window.localStorage.setItem(OPENCODE_AUTO_KEY, String(value)); } catch (error) { /* 忽略存储失败 */ } // 持久化
-          }; // 结束频率保存
+          }); // 结束频率保存
+          const closeRelay = useStableCallback(() => setRelayOpen(false)); // 稳定关闭中转站配置
+          const closeMonitor = useStableCallback(() => setMonitorOpen(false)); // 稳定关闭监控弹窗
+          const closeUsage = useStableCallback(() => setUsageOpen(false)); // 稳定关闭剩余用量弹窗
+          const closeTokens = useStableCallback(() => setTokenOpen(false)); // 稳定关闭 Token 用量弹窗
+          const closeAnalysis = useStableCallback(() => setAnalysisOpen(false)); // 稳定关闭额度节奏分析弹窗
+          const onIdleReport = useStableCallback((value) => { // 切换空闲播报并持久化，稳定引用避免 Token 弹窗重渲染
+            setIdleReport(value); // 更新开关状态
+            try { window.localStorage.setItem(TOKEN_REPORT_KEY, value ? '1' : '0'); } catch (error) { /* 忽略存储失败 */ } // 记住选择
+          }); // 结束空闲播报切换
+          const onRelaySaved = useStableCallback(() => { showBubble('savedBubble', 3200); if (analysisOpen && analysisRef.current !== null) analysisRef.current.refresh(); }); // 保存成功后说一句；分析面板开着就顺手刷新读数
 
           const pokePet = () => {
             lastPoke.current = Date.now();
@@ -2356,7 +2382,12 @@ window.__ModuleLoader__.load({
                 chatError: document.querySelector('[class*="turnErrorMessage"], [class*="turnErrorCode"]') !== null, // 直接问一次失败标记
               });
             } catch (error) { /* 暴露失败不影响主流程 */ } // 结束诊断入口
-            if (!eventReport) { asleepRef.current = false; return undefined; } // 开关关着就彻底不轮询，也顺手复位睡眠态
+            if (!eventReport) { // 开关关着就彻底不轮询
+              asleepRef.current = false; // 复位睡眠标记，重新打开后按新的闲置时间判断
+              wokeByPokeRef.current = false; // 清掉被摸醒的临时记账，避免重新打开后误用
+              if (animRef.current === 'sleep' || animRef.current === 'wake') playAnimRef.current('idle'); // 睡眠或醒来过渡中主动切回待机，避免停在蜷缩帧
+              return undefined; // 不注册轮询与事件订阅
+            } // 结束关闭分支
             let cancelled = false; // 卸载或开关变化后不再播
             let timer = null; // 轮询句柄
             const merger = createEventState(); // 冷却与合并状态，只在本次挂载内有效
@@ -2649,8 +2680,6 @@ window.__ModuleLoader__.load({
             setMenu({ x: event.clientX, y: event.clientY, ready: false }); // ready=false 时菜单隐形测量
           }; // 结束右键处理
           const openRelay = () => { setMenu(null); setMonitorMenuOpen(false); setRelayOpen(true); }; // 打开配置框时两个菜单都收起
-          const closeRelay = () => setRelayOpen(false); // 关闭配置框
-          const onRelaySaved = () => { showBubble('savedBubble', 3200); if (analysisOpen && analysisRef.current !== null) analysisRef.current.refresh(); }; // 保存成功后说一句；分析面板开着就顺手刷新读数，让新线路立刻有节奏结论
 
           const label = t('label');
 
@@ -2759,11 +2788,11 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', className: 'dspet-menu-item', role: 'menuitem', onClick: openUsage }, t('ocUsage')), // 剩余用量
               h('button', { type: 'button', className: 'dspet-menu-item', role: 'menuitem', onClick: openAnalysis }, t('ocAnalysis')), // 用量节奏分析
             ) : null, // 结束二级菜单
-            relayOpen ? h(RelayDialog, { t, onClose: closeRelay, onSaved: onRelaySaved }) : null, // 配置对话框
-            monitorOpen ? h(OpenCodeMonitor, { t, view: monitorView, autoCheck: monitorAutoCheck, autoHours, onAutoHours, runCheck: runOpenCodeCheck, onClose: () => setMonitorOpen(false), onHistoryViewed: clearUnseen }) : null, // OpenCode 监控面板
-            usageOpen ? h(OpenCodeUsage, { t, runUsage: runOpenCodeUsage, onClose: () => setUsageOpen(false) }) : null, // 剩余用量面板
-            tokenOpen ? h(TokenUsage, { t, handleRef: tokenUsageRef, idleReport, onIdleReport: (value) => { setIdleReport(value); try { window.localStorage.setItem(TOKEN_REPORT_KEY, value ? '1' : '0'); } catch (error) { /* 忽略存储失败 */ } }, onClose: () => setTokenOpen(false) }) : null, // Token 用量面板：带上空闲播报开关与摘要句柄
-            analysisOpen ? h(QuotaAnalysis, { t, runUsage: runOpenCodeUsage, ref: analysisRef, onClose: () => setAnalysisOpen(false) }) : null, // 用量节奏分析面板
+            relayOpen ? h(RelayDialogView, { t, onClose: closeRelay, onSaved: onRelaySaved, localeRevision }) : null, // 配置对话框：属性稳定，只有语言切换才重建
+            monitorOpen ? h(OpenCodeMonitorView, { t, view: monitorView, autoCheck: monitorAutoCheck, autoHours, onAutoHours, runCheck: runOpenCodeCheck, onClose: closeMonitor, onHistoryViewed: clearUnseen, localeRevision }) : null, // OpenCode 监控面板
+            usageOpen ? h(OpenCodeUsageView, { t, runUsage: runOpenCodeUsage, onClose: closeUsage, localeRevision }) : null, // 剩余用量面板
+            tokenOpen ? h(TokenUsageView, { t, handleRef: tokenUsageRef, idleReport, onIdleReport, onClose: closeTokens, localeRevision }) : null, // Token 用量面板：带上空闲播报开关与摘要句柄
+            analysisOpen ? h(QuotaAnalysisView, { t, runUsage: runOpenCodeUsage, ref: analysisRef, onClose: closeAnalysis, localeRevision }) : null, // 用量节奏分析面板
           );
         }
 

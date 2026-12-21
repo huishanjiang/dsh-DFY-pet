@@ -178,7 +178,6 @@ function createHarness(options = {}) {
     Fragment: 'Fragment',
     createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat() }),
   };
-
   let loaded = null;
   window.__ModuleLoader__ = { load: (r) => { loaded = r; } };
   const context = {
@@ -411,6 +410,31 @@ test('再次右键可以把事件播报打开', () => {
   h.clickEventToggle();
   assert.equal(h.hasPoll(), true, '打开后应当重新挂上轮询');
   assert.equal(h.registry['dsh.deepseek-pet.events.enabled'], '1', '选择要记进 localStorage');
+});
+
+test('睡着时关闭事件播报：立即离开睡眠动作，不停在蜷缩帧', () => {
+  const { FakeDate, advance } = fakeDate();
+  const h = createHarness({ Date: FakeDate }); // 受控时钟，便于闲置到睡着
+  h.tick(); // 先消费一次初始空闲读数
+  advance(SLEEP_AFTER_MS + 1000); // 闲置超过入睡门槛
+  h.tick(); // 让轮询触发睡眠动作
+  assert.equal(h.isSleeping(), true, '应当先睡着'); // 确认进入旧问题的前提状态
+  h.rightClick(); // 打开右键菜单
+  h.clickEventToggle(); // 关闭事件播报
+  assert.notEqual(h.currentAnim(), 'sleep', '关闭播报后不应停在睡眠动作'); // 旧实现会一直停在蜷缩帧
+});
+
+test('精灵背景：待机、摸头与 v4 动作都使用内嵌图集，不依赖额外请求', () => {
+  const { FakeDate, advance } = fakeDate();
+  const h = createHarness({ Date: FakeDate }); // 受控时钟便于切到睡眠动作
+  assert.match(h.spriteStyle().backgroundImage, /^url\("data:image\/webp;base64,/, '待机应立即可见'); // 待机用内嵌 idle-front
+  h.poke(); // 触发旧图集上的挥手或跳跃
+  h.dropBubbles(); // 清掉气泡定时器，避免干扰后续轮询
+  assert.match(h.spriteStyle().backgroundImage, /^url\("data:image\/webp;base64,/, '摸头动作应使用内嵌旧图集'); // 旧动作不能依赖外部图集
+  advance(SLEEP_AFTER_MS + 1000); // 闲置超过门槛
+  h.tick(); // 入睡切换到 v4 动作图集
+  assert.equal(h.currentAnim(), 'sleep'); // 确认已经切到 v4 睡眠动作
+  assert.match(h.spriteStyle().backgroundImage, /^url\("data:image\/webp;base64,/, 'v4 动作应使用内嵌图集'); // v4 动作不能依赖外部图集
 });
 
 test('反复睡醒：唤醒后能再次睡着，且不会立刻又睡回去', () => {
